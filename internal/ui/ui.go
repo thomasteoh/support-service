@@ -26,6 +26,9 @@ import (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
+//go:embed templates/logo.svg templates/favicon.png
+var staticFS embed.FS
+
 // TicketStore is the persistence the UI reads/writes.
 type TicketStore interface {
 	GetTicket(ctx context.Context, id int64) (*store.Ticket, error)
@@ -53,6 +56,28 @@ type SettingsProvider interface {
 	Persist(ctx context.Context, s store.Settings) error
 }
 
+// Brand is the configurable branding for the UI. It is injected into every
+// template render so the UI is branded through config, not hardcoded. Empty
+// fields fall back to the embedded defaults.
+type Brand struct {
+	// Name is the wordmark (e.g. "harmonicr Support").
+	Name string
+	// Colour is the primary accent (e.g. "#2A7F6F").
+	Colour string
+	// Accent is the secondary accent (e.g. "#C4883A").
+	Accent string
+	// Paper is the page background.
+	Paper string
+	// Ink is the primary text colour.
+	Ink string
+	// LogoEnabled shows the embedded mark in the header when true.
+	LogoEnabled bool
+	// LogoURL overrides the embedded logo (served from /logo.svg).
+	LogoURL string
+	// Tagline is shown under the wordmark when set.
+	Tagline string
+}
+
 // Server is the helpdesk UI server.
 type Server struct {
 	addr     string
@@ -63,13 +88,14 @@ type Server struct {
 	logger   *log.Logger
 	router   chi.Router
 	tmpl     *template.Template
+	brand    Brand
 }
 
 // New creates the UI server. auth must be non-nil (auth fails closed).
 // actioner may be nil (AI disabled) — the draft route then shows an error and
 // never writes. settings supplies runtime config (may be nil; the admin
 // routes then show a read-only fallback).
-func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logger, actioner Actioner, settings SettingsProvider) (*Server, error) {
+func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logger, actioner Actioner, settings SettingsProvider, brand Brand) (*Server, error) {
 	tmpl, err := template.ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -82,6 +108,7 @@ func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logg
 		auth:     auth,
 		logger:   logger,
 		tmpl:     tmpl,
+		brand:    brand,
 	}
 	s.router = s.routes()
 	return s, nil
@@ -94,6 +121,9 @@ func (s *Server) routes() chi.Router {
 	r.Get("/login/start", s.auth.BeginLogin)
 	r.Get("/callback", s.auth.HandleCallback)
 	r.Get("/logout", s.auth.Logout)
+	// Static brand assets (public: logo, favicon).
+	r.Get("/logo.svg", s.handleLogo)
+	r.Get("/favicon.ico", s.handleFavicon)
 	// Protected (staff).
 	r.Group(func(r chi.Router) {
 		r.Use(s.authMW)
@@ -207,6 +237,22 @@ func (s *Server) csrfToken(r *http.Request) string {
 		return ""
 	}
 	return sess.CSRF
+}
+
+// handleLogo serves the embedded harmonicr logo (public).
+func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
+	b, _ := staticFS.ReadFile("templates/logo.svg")
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(b)
+}
+
+// handleFavicon serves the embedded harmonicr favicon (public).
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	b, _ := staticFS.ReadFile("templates/favicon.png")
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(b)
 }
 
 // TriageView is the human-readable rendering of an AI triage suggestion. The
@@ -496,9 +542,14 @@ func atoiSafe(s string) int {
 	return n
 }
 
-// render executes a template by name.
+// render executes a template by name. Every render is injected with the brand
+// so the UI is branded through config (s.brand), not hardcoded in templates.
 func (s *Server) render(w http.ResponseWriter, name string, data map[string]any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if data == nil {
+		data = map[string]any{}
+	}
+	data["Brand"] = s.brand
 	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
 		s.logger.Printf("render %s: %v", name, err)
 		http.Error(w, "render error", http.StatusInternalServerError)

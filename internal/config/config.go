@@ -49,6 +49,20 @@ type Config struct {
 	// Triage/limits.
 	DedupWindow time.Duration
 	RateLimit   int
+
+	// Brand — configurable UI branding. All optional; empty/zero falls back to
+	// the embedded defaults. BrandColour is the primary accent (e.g. #2A7F6F);
+	// BrandName is the wordmark shown in the header (e.g. "harmonicr Support").
+	// BrandLogo toggles the mark; BrandLogoURL overrides the embedded logo.
+	Brand         string
+	BrandName     string
+	BrandColour   string
+	BrandLogo     bool
+	BrandLogoURL  string
+	BrandTagline  string
+	BrandAccent   string
+	BrandPaper    string
+	BrandInk      string
 }
 
 // Load reads the config from environment variables. Missing required values
@@ -76,6 +90,15 @@ func Load() (*Config, error) {
 		UIListenAddr:    getenv("UI_LISTEN_ADDR", ":3000"),
 		DedupWindow:     durDefault(getenv("DEDUP_WINDOW", "1h"), time.Hour),
 		RateLimit:       atoiDefault(getenv("RATE_LIMIT", "100"), 100),
+		Brand:           getenv("BRAND", "harmonicr"),
+		BrandName:       getenv("BRAND_NAME", "harmonicr Support"),
+		BrandColour:     getenv("BRAND_COLOUR", "#2A7F6F"),
+		BrandLogo:       boolDefault(getenv("BRAND_LOGO", "true"), true),
+		BrandLogoURL:    getenv("BRAND_LOGO_URL", ""),
+		BrandTagline:    getenv("BRAND_TAGLINE", ""),
+		BrandAccent:     getenv("BRAND_ACCENT", "#C4883A"),
+		BrandPaper:      getenv("BRAND_PAPER", "#FAF7F1"),
+		BrandInk:        getenv("BRAND_INK", "#26252E"),
 	}
 	// Fail closed on missing required secrets. LLMESH_KEY is intentionally
 	// OPTIONAL (PRD: AI is advisory — degrade gracefully, never block ticket

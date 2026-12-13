@@ -157,8 +157,18 @@ func run(apiOverride, uiOverride string) error {
 
 	// Staff helpdesk UI (Caddy-fronted, Zitadel OIDC). The llmesh client is
 	// passed as the Actioner so staff can request AI drafts (P2); the settings
-	// provider supplies the runtime AI model/toggle + ticket list limit.
-	uiSrv, err := ui.New(uiAddr, st, auth, logger, ai, settings)
+	// provider supplies the runtime AI model/toggle + ticket list limit. The
+	// brand is config-driven (BRAND_* env) so the UI is branded through config.
+	uiSrv, err := ui.New(uiAddr, st, auth, logger, ai, settings, ui.Brand{
+		Name:        cfg.BrandName,
+		Colour:      cfg.BrandColour,
+		Accent:      cfg.BrandAccent,
+		Paper:       cfg.BrandPaper,
+		Ink:         cfg.BrandInk,
+		LogoEnabled: cfg.BrandLogo,
+		LogoURL:     cfg.BrandLogoURL,
+		Tagline:     cfg.BrandTagline,
+	})
 	if err != nil {
 		return fmt.Errorf("ui setup: %w", err)
 	}

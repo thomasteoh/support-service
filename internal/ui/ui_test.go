@@ -64,7 +64,42 @@ func newTestUI(st TicketStore, enabled bool) (*Server, error) {
 		RedirectURL:   "https://support.harmonicr.com/callback",
 		SessionSecret: "secret",
 	}, log.New(io.Discard, "", 0))
-	return New(":0", st, auth, log.New(io.Discard, "", 0), nil, nil)
+	return New(":0", st, auth, log.New(io.Discard, "", 0), nil, nil, Brand{
+		Name:        "harmonicr Support",
+		Colour:      "#2A7F6F",
+		Accent:      "#C4883A",
+		Paper:       "#FAF7F1",
+		Ink:         "#26252E",
+		LogoEnabled: true,
+	})
+}
+
+// Brand is injected from config, never hardcoded: a custom brand changes the
+// wordmark and accent on the login page, and the logo is omitted when disabled.
+func TestBrandConfigDriven(t *testing.T) {
+	// Auth must be enabled for /login to render (it 403s fail-closed when SSO
+	// is disabled), so use the enabled test UI.
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	srv.brand = Brand{Name: "acme", Colour: "#123456", Paper: "#EEEEEE", Ink: "#111111", LogoEnabled: false}
+	req := httptest.NewRequest(http.MethodGet, "/login", nil)
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	body := w.Body.String()
+	if !strings.Contains(body, "acme") {
+		t.Fatalf("wordmark not injected")
+	}
+	if !strings.Contains(body, "--teal:#123456") {
+		t.Fatalf("colour not injected: %q", body)
+	}
+	if !strings.Contains(body, "--paper:#EEEEEE") || !strings.Contains(body, "--ink:#111111") {
+		t.Fatalf("paper/ink not injected")
+	}
+	if strings.Contains(body, `src="/logo.svg"`) {
+		t.Fatalf("logo shown but LogoEnabled=false")
+	}
 }
 
 // TestProtectedRouteFailClosed verifies a protected route 403s when OIDC is

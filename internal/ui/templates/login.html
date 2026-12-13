@@ -3,16 +3,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in — Support</title>
-<style>body{font:15px system-ui,sans-serif;background:#fafafa;color:#222;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-.card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:32px;text-align:center}
-a.btn{display:inline-block;background:#2e6da4;color:#fff;border:0;padding:12px 20px;border-radius:4px;font-size:16px;cursor:pointer;text-decoration:none;min-height:44px;min-width:44px;box-sizing:border-box}
-.muted{color:#666;font-size:13px}
-.error{color:#c0392b;margin-top:10px}</style>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400;1,8..60,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root { --paper:{{.Brand.Paper}}; --ink:{{.Brand.Ink}}; --ink-2:#5C5A66; --line:#E3DDD2; --teal:{{.Brand.Colour}}; --teal-deep:#1D5F53; --bad:#C0392B; --serif:'Source Serif 4',Georgia,serif; --sans:'Inter',system-ui,sans-serif; }
+body { font:15px/1.5 var(--sans); background:var(--paper); color:var(--ink); display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }
+.card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:40px 36px; text-align:center; max-width:420px; width:100%; }
+.card .mark { width:56px; height:56px; margin:0 auto 12px; }
+.card h1 { font-family:var(--serif); font-size:1.6rem; margin:0 0 8px; color:var(--ink); }
+a.btn { display:inline-block; background:var(--teal); color:#fff; border:0; padding:12px 24px; border-radius:6px; font-size:16px; cursor:pointer; text-decoration:none; min-height:44px; min-width:44px; box-sizing:border-box; }
+a.btn:hover { background:var(--teal-deep); }
+.muted { color:var(--ink-2); font-size:13px; }
+.error { color:var(--bad); margin-top:10px; }
+</style>
 </head>
 <body>
 <div class="card">
-  <h1>Support</h1>
+  {{if .Brand.LogoEnabled}}<img class="mark" src="/logo.svg" alt="">{{end}}
+  <h1>{{.Brand.Name}}</h1>
   <p class="muted">Sign in with Zitadel to view tickets.</p>
   <a class="btn" href="/login/start" role="button">Sign in</a>
   {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
