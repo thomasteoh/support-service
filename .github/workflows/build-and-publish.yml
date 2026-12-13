@@ -9,7 +9,8 @@ on:
 env:
   IMAGE: ghcr.io/thomasteoh/support-service
   # Pin a patch release that fixes known stdlib CVEs (see govulncheck).
-  GO_VERSION: "1.26.10"
+  # 1.26.11 still carries GO-2026-7049/7051/7052; 1.26.12 is the fixed patch.
+  GO_VERSION: "1.26.12"
 
 jobs:
   test:
