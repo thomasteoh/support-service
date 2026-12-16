@@ -39,6 +39,12 @@ type Config struct {
 	OIDCClientSecret string // env only
 	OIDCRedirectURL   string // e.g. "https://support.harmonicr.com/callback"
 
+	// Zitadel management API (for fetching user grants — the authoritative
+	// source of internal project roles, since the OIDC app lives in a public
+	// project and internal roles do NOT ride the ID token).
+	MGMTAPI string // e.g. "https://auth.harmonicr.com"
+	MGMPAT  string // machine PAT with user.grant.read scope (env only)
+
 	// Session cookie.
 	SessionSecret string // env only, HMAC key for the cookie
 
@@ -85,6 +91,8 @@ func Load() (*Config, error) {
 		OIDCClientID:    os.Getenv("OIDC_CLIENT_ID"),
 		OIDCClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
 		OIDCRedirectURL: getenv("OIDC_REDIRECT_URL", "https://support.harmonicr.com/callback"),
+		MGMTAPI:         getenv("MGMT_API", "https://auth.harmonicr.com"),
+		MGMPAT:          os.Getenv("MGMT_PAT"),
 		SessionSecret:   os.Getenv("SESSION_SECRET"),
 		APIListenAddr:   getenv("API_LISTEN_ADDR", ":5003"),
 		UIListenAddr:    getenv("UI_LISTEN_ADDR", ":3000"),

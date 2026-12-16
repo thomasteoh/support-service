@@ -126,6 +126,11 @@ func run(apiOverride, uiOverride string) error {
 		},
 		SessionSecret: cfg.SessionSecret,
 		AdminRole:     "support",
+		// Authoritative role source: fetch user grants from the Zitadel
+		// management API (internal roles don't ride the ID token in this
+		// public-project setup). Falls back to the ID token claim.
+		MgmtAPI: cfg.MGMTAPI,
+		MgmtPAT: cfg.MGMPAT,
 	}, logger)
 	if err != nil {
 		return fmt.Errorf("oidc setup: %w", err)

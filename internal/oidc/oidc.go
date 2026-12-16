@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -32,6 +33,11 @@ type Config struct {
 	Scopes        []string
 	SessionSecret string // HMAC key for the session cookie
 	AdminRole     string // optional Zitadel role gate (e.g. "support")
+	// MgmtAPI/MgmtPAT: optional Zitadel management API + machine PAT for
+	// fetching user grants (the authoritative source of internal roles). If
+	// set, the role gate checks grants first, then falls back to the ID token.
+	MgmtAPI string
+	MgmtPAT string
 }
 
 // Session is the authenticated staff identity.
@@ -191,7 +197,19 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		Expires: rawIDToken.Expiry,
 		CSRF:    newCSRF(),
 	}
-	if a.cfg.AdminRole != "" && roleClaims[a.cfg.AdminRole] == nil {
+	// Authoritative role source: this OIDC app lives in a PUBLIC project, so
+	// internal roles do NOT ride the ID token. Fetch the user's grants from
+	// the Zitadel management API and use those to gate the AdminRole. Falls
+	// back to the ID token claim when no management PAT is configured.
+	hasRole := roleClaims[a.cfg.AdminRole] != nil
+	if a.cfg.MgmtPAT != "" {
+		if grants, gerr := a.fetchGrants(ctx, claims.Sub); gerr == nil {
+			hasRole = grants.hasRole(a.cfg.AdminRole)
+		} else {
+			log.Printf("oidc: fetchGrants failed (user %s): %v", claims.Sub, gerr)
+		}
+	}
+	if a.cfg.AdminRole != "" && !hasRole {
 		http.Error(w, "forbidden: no role", http.StatusForbidden)
 		return
 	}
@@ -202,6 +220,63 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// Set the session cookie (HMAC-signed, HttpOnly, SameSite=Lax).
 	a.cookie.Set(w, r, "support_sess", claims.Sub, time.Until(rawIDToken.Expiry))
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// grant is a single user-grant row from the Zitadel management API. The
+// roleKeys carry the internal project roles (e.g. "support").
+type grant struct {
+	Project   string   `json:"projectName"`
+	ProjectID string   `json:"projectId"`
+	RoleKeys  []string `json:"roleKeys"`
+}
+
+// grants is the user-grants search response (result rows).
+type grants struct {
+	Result []grant `json:"result"`
+}
+
+// hasRole reports whether any grant row carries the named role key.
+func (g grants) hasRole(role string) bool {
+	for _, gr := range g.Result {
+		for _, k := range gr.RoleKeys {
+			if k == role {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// fetchGrants retrieves the user's grants from the Zitadel management API.
+// It requires a configured MgmtAPI + MgmtPAT (machine PAT with user.grant.read
+// scope). The request carries the Zitadel Host header (the API is behind a
+// reverse proxy that routes by Host).
+func (a *Authenticator) fetchGrants(ctx context.Context, userID string) (grants, error) {
+	var g grants
+	if a.cfg.MgmtAPI == "" || a.cfg.MgmtPAT == "" {
+		return g, fmt.Errorf("oidc: mgmt api/pat not configured")
+	}
+	body := `{"userId":"` + userID + `","projectId":"393153369008505467","pageSize":100}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		a.cfg.MgmtAPI+"/management/v1/users/grants/_search", strings.NewReader(body))
+	if err != nil {
+		return g, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Host", "auth.harmonicr.com")
+	req.Header.Set("Authorization", "Bearer "+a.cfg.MgmtPAT)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return g, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return g, fmt.Errorf("grants search: status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&g); err != nil {
+		return g, err
+	}
+	return g, nil
 }
 
 // newCSRF returns a random base64url token (32 bytes) used as a per-session
