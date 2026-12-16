@@ -123,7 +123,7 @@ func Load() (*Config, error) {
 		APIListenAddr:    getenv("API_LISTEN_ADDR", ":5003"),
 		UIListenAddr:     getenv("UI_LISTEN_ADDR", ":3000"),
 		DedupWindow:      durDefault(getenv("DEDUP_WINDOW", "1h"), time.Hour),
-		RateLimit:        atoiDefault(getenv("RATE_LIMIT", "100"), 100),
+		RateLimit:        atoiDefault(getenv("RATE_LIMIT", "0"), 0),
 		Brand:            getenv("BRAND", "harmonicr"),
 		BrandName:        getenv("BRAND_NAME", "harmonicr Support"),
 		BrandColour:      getenv("BRAND_COLOUR", "#2A7F6F"),
