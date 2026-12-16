@@ -119,10 +119,10 @@ and reply with STRICT JSON only, no prose:
 // staff member sees it and explicitly approves before anything is written
 // (P2 — staff approves before any write).
 type Action struct {
-	SuggestedReply string `json:"suggested_reply"`  // draft reply to the reporter
-	SuggestedStep  string `json:"suggested_step"`   // next step / propose label
-	Priority       string `json:"priority"`         // optional priority change
-	Status         string `json:"status"`           // optional status change
+	SuggestedReply string `json:"suggested_reply"` // draft reply to the reporter
+	SuggestedStep  string `json:"suggested_step"`  // next step / propose label
+	Priority       string `json:"priority"`        // optional priority change
+	Status         string `json:"status"`          // optional status change
 }
 
 // DraftReply generates a staff-facing action draft for a ticket. It is

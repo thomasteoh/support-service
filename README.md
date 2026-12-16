@@ -91,3 +91,21 @@ Dockerfile               multi-stage Go → scratch (uid 10001)
   targets (comments/AI draft), touch targets ≥ 44px, responsive table
   overflow, and AI triage rendered as labeled fields (not raw JSON).
 - Runs as uid 10001 (non-root), `userns_mode keep-id`.
+- **Session-store eviction**: the OIDC in-memory session map is swept every
+  10 min (and lazily on access) so expired sessions are reclaimed — bounds
+  memory for long-lived deployments where staff never log out.
+- **Grants search is config-driven**: the Zitadel mgmt-API Host + project ID
+  are env vars (`MGMT_PROJECT_HOST`/`MGMT_PROJECT_ID`), never hardcoded — the
+  repo is public-safe. A dedicated 10s-timeout client is used (no
+  `http.DefaultClient`).
+- **Intake rate limiting**: `RATE_LIMIT` (per `DEDUP_WINDOW`, default off/0)
+  throttles the public bridge-create + webhook routes by client IP (429 on
+  overflow). Disabled when unset so it never blocks legitimate traffic.
+- **htmx is vendored** (served from `/static/htmx.min.js`) — no unpinned
+  `unpkg.com` CDN dependency (supply-chain hardening).
+- **Security headers**: `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+  no-referrer`, and a Content-Security-Policy are set at the app layer and by
+  the Caddy block (defense-in-depth). CSP allows the Google Fonts + vendored
+  htmx (`script-src 'self'`).
+- **HTTP servers**: `IdleTimeout` + `MaxHeaderBytes` (1 MiB) set on both
+  listeners (resource-exhaustion hardening).

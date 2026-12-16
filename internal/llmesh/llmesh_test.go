@@ -54,10 +54,10 @@ func TestTriageFenceTolerant(t *testing.T) {
 // error so the caller degrades to a default (never blocks ticket creation).
 func TestTriageParseFallback(t *testing.T) {
 	for name, content := range map[string]string{
-		"prose":       `I think this is urgent.`,
-		"empty":       `{"priority":""}`,
-		"garbage":     `not json`,
-		"missing":     `{"type":"support"}`,
+		"prose":   `I think this is urgent.`,
+		"empty":   `{"priority":""}`,
+		"garbage": `not json`,
+		"missing": `{"type":"support"}`,
 	} {
 		srv := fakeLLM(200, content)
 		c := New(srv.URL, "k", "triage-fast")

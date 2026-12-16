@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -40,25 +41,71 @@ type TicketStore interface {
 
 // Server is the HTTP server for both surfaces.
 type Server struct {
-	addr      string
-	cfg       *config.Config
-	store     TicketStore
-	onTicket  func(context.Context, *store.Ticket) // hook for async AI triage
-	logger    *log.Logger
-	router    chi.Router
+	addr     string
+	cfg      *config.Config
+	store    TicketStore
+	onTicket func(context.Context, *store.Ticket) // hook for async AI triage
+	logger   *log.Logger
+	router   chi.Router
+	rl       *rateLimiter // intake rate limiter (RATE_LIMIT, per-window)
+}
+
+// rateLimiter is a simple fixed-window rate limiter for the public intake
+// routes (bridge create + webhook). It bounds abuse on the shared-secret
+// endpoints: even with a valid key, a burst of requests can't flood the DB.
+// The window and limit come from config (RATE_LIMIT, DEDUP_WINDOW).
+type rateLimiter struct {
+	mu     sync.Mutex
+	limit  int
+	window time.Duration
+	last   map[string]time.Time
+	count  map[string]int
+}
+
+// newRateLimiter builds a limiter with the given per-window limit. A limit <= 0
+// disables limiting (no-op) so an unset RATE_LIMIT never blocks traffic.
+func newRateLimiter(limit int, window time.Duration) *rateLimiter {
+	if limit <= 0 || window <= 0 {
+		return &rateLimiter{limit: 0}
+	}
+	return &rateLimiter{limit: limit, window: window, last: map[string]time.Time{}, count: map[string]int{}}
+}
+
+// allow reports whether a request from key may proceed. It uses the client IP
+// as the key (a stable per-client identity for the public intake surface). The
+// window is fixed (not sliding): once the limit is hit within a window the key
+// is rejected until the window rolls over.
+func (r *rateLimiter) allow(key string) bool {
+	if r == nil || r.limit <= 0 {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	last, ok := r.last[key]
+	if !ok || now.Sub(last) >= r.window {
+		// New window: reset the counter for this key.
+		r.last[key] = now
+		r.count[key] = 1
+		return true
+	}
+	r.count[key]++
+	return r.count[key] <= r.limit
 }
 
 // New creates the API server. cfg carries the channel toggles + shared secrets
 // (bridge/webhook) so the intake surface is config-driven (public-safe — no
 // channel hardcoded). onTicket is the async hook invoked after a ticket is
-// created (nil-safe; AI triage runs there, never blocking).
+// created (nil-safe; AI triage runs there, never blocking). The rate limiter
+// is built from RATE_LIMIT/DEDUP_WINDOW (0 = disabled).
 func New(addr string, cfg *config.Config, st TicketStore, onTicket func(context.Context, *store.Ticket), logger *log.Logger) *Server {
 	s := &Server{
-		addr:      addr,
-		cfg:       cfg,
-		store:     st,
-		onTicket:  onTicket,
-		logger:    logger,
+		addr:     addr,
+		cfg:      cfg,
+		store:    st,
+		onTicket: onTicket,
+		logger:   logger,
+		rl:       newRateLimiter(cfg.RateLimit, cfg.DedupWindow),
 	}
 	s.router = s.routes()
 	return s
@@ -75,7 +122,7 @@ func (s *Server) routes() chi.Router {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(s.bridgeKeyMW)
 		if s.channelEnabled("bridge") {
-			r.Post("/ticket/public/create", s.handleCreate)
+			r.With(s.rateLimitMW).Post("/ticket/public/create", s.handleCreate)
 		}
 		r.Get("/ticket/{id}", s.handleGet)
 		r.Get("/tickets", s.handleList)
@@ -84,7 +131,7 @@ func (s *Server) routes() chi.Router {
 	// Generic webhook intake (Slack/Teams-style or any system POSTing a ticket).
 	// Separate channel + key; route only exists when the webhook channel is on.
 	if s.channelEnabled("webhook") {
-		r.With(s.webhookKeyMW).Post("/webhook/ticket", s.handleWebhook)
+		r.With(s.webhookKeyMW, s.rateLimitMW).Post("/webhook/ticket", s.handleWebhook)
 	}
 	// Health/readiness probe. Serve BOTH /healthz (container healthcheck) and
 	// /health (the path the event-triage bridge's Ready() GETs — contract
@@ -138,6 +185,28 @@ func (s *Server) webhookKeyMW(next http.Handler) http.Handler {
 		got := r.Header.Get("X-API-Key")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.WebhookKey)) != 1 {
 			s.writeErr(w, http.StatusUnauthorized, "invalid or missing X-API-Key")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// rateLimitMW throttles the public intake routes (bridge create + webhook).
+// It keys on the client IP and rejects once RATE_LIMIT requests are seen within
+// the DEDUP_WINDOW. Disabled when RATE_LIMIT <= 0 (default) so an unset env
+// never blocks legitimate traffic. Fail closed: on limit hit, 429.
+func (s *Server) rateLimitMW(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.rl == nil || s.rl.limit <= 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		key := r.RemoteAddr
+		if i := strings.LastIndexByte(key, ':'); i >= 0 {
+			key = key[:i]
+		}
+		if !s.rl.allow(key) {
+			s.writeErr(w, http.StatusTooManyRequests, "rate limited")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -253,7 +322,12 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	list, err := s.store.ListTickets(ctx, 50)
+	// Honor the configured list limit (TICKET_LIST_LIMIT); default 50.
+	n := 50
+	if s.cfg != nil && s.cfg.TicketListLimit > 0 {
+		n = s.cfg.TicketListLimit
+	}
+	list, err := s.store.ListTickets(ctx, n)
 	if err != nil {
 		s.logger.Printf("list tickets: %v", err)
 		s.writeErr(w, http.StatusInternalServerError, "list failed")
@@ -274,7 +348,9 @@ func (s *Server) handleSetStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusBadRequest, "invalid ticket id")
 		return
 	}
-	var req struct{ Status string `json:"status"` }
+	var req struct {
+		Status string `json:"status"`
+	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.Status == "" {
 		s.writeErr(w, http.StatusBadRequest, "status required")
 		return
@@ -323,6 +399,8 @@ func (s *Server) ListenAndServe() error {
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20, // 1 MiB header cap (resource-exhaustion hardening)
 	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

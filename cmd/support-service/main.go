@@ -15,8 +15,8 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"syscall"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/thomasteoh/support-service/internal/api"
@@ -116,22 +116,25 @@ func run(apiOverride, uiOverride string) error {
 	// OIDC SSO (staff UI). Fails closed: if the issuer is unreachable the
 	// auth guard 403s — the UI is never silently open.
 	auth, err := oidc.New(oidc.Config{
-		Issuer:        cfg.OIDCIssuer,
-		ClientID:      cfg.OIDCClientID,
-		ClientSecret:  cfg.OIDCClientSecret,
-		RedirectURL:   cfg.OIDCRedirectURL,
+		Issuer:       cfg.OIDCIssuer,
+		ClientID:     cfg.OIDCClientID,
+		ClientSecret: cfg.OIDCClientSecret,
+		RedirectURL:  cfg.OIDCRedirectURL,
 		Scopes: []string{
 			"openid", "email", "profile",
 			"urn:zitadel:iam:org:project:roles",
-			"urn:zitadel:iam:org:project:393153369008505467:roles",
+			"urn:zitadel:iam:org:project:" + cfg.MGMTProjectID + ":roles",
 		},
 		SessionSecret: cfg.SessionSecret,
 		AdminRole:     "support",
 		// Authoritative role source: fetch user grants from the Zitadel
 		// management API (internal roles don't ride the ID token in this
-		// public-project setup). Falls back to the ID token claim.
-		MgmtAPI: cfg.MGMTAPI,
-		MgmtPAT: cfg.MGMPAT,
+		// public-project setup). Falls back to the ID token claim. The Host +
+		// project ID are config-driven (public-safe).
+		MgmtAPI:       cfg.MGMTAPI,
+		MgmtPAT:       cfg.MGMPAT,
+		MgmtHost:      cfg.MGMTProjectHost,
+		MgmtProjectID: cfg.MGMTProjectID,
 	}, logger)
 	if err != nil {
 		return fmt.Errorf("oidc setup: %w", err)
@@ -223,8 +226,8 @@ type runtimeSettings struct {
 const settingsTTL = 5 * time.Second
 
 type settingsSnapshot struct {
-	aiEnabled     bool
-	model         string
+	aiEnabled       bool
+	model           string
 	ticketListLimit int
 }
 

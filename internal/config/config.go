@@ -37,26 +37,31 @@ type Config struct {
 	// Ticket intake channels (all parameterisable via env). Each channel can be
 	// toggled on/off independently; secrets are env-only. This makes the repo
 	// public-safe — no channel or secret is hardcoded.
-	BridgeEnabled bool   // event-triage bridge POST /api/v1/ticket/public/create
-	WebhookEnabled bool  // generic webhook intake POST /api/v1/ticket/webhook
-	WebhookKey    string // shared secret for the webhook channel (env only)
-	EmailEnabled  bool   // email channel (fed via the event-triage SMTP → bridge path)
-	SlackEnabled  bool   // Slack/Teams-style webhook intake (via the webhook channel)
-	TeamsEnabled  bool   // Teams-style webhook intake (via the webhook channel)
+	BridgeEnabled  bool   // event-triage bridge POST /api/v1/ticket/public/create
+	WebhookEnabled bool   // generic webhook intake POST /api/v1/ticket/webhook
+	WebhookKey     string // shared secret for the webhook channel (env only)
+	EmailEnabled   bool   // email channel (fed via the event-triage SMTP → bridge path)
+	SlackEnabled   bool   // Slack/Teams-style webhook intake (via the webhook channel)
+	TeamsEnabled   bool   // Teams-style webhook intake (via the webhook channel)
 
 	TicketListLimit int // default ticket list limit (runtime-overridable)
 
 	// Zitadel OIDC (UI auth, app "support").
-	OIDCIssuer    string // e.g. "https://auth.harmonicr.com"
-	OIDCClientID  string
+	OIDCIssuer       string // e.g. "https://auth.harmonicr.com"
+	OIDCClientID     string
 	OIDCClientSecret string // env only
-	OIDCRedirectURL   string // e.g. "https://support.harmonicr.com/callback"
+	OIDCRedirectURL  string // e.g. "https://support.harmonicr.com/callback"
 
 	// Zitadel management API (for fetching user grants — the authoritative
 	// source of internal project roles, since the OIDC app lives in a public
 	// project and internal roles do NOT ride the ID token).
 	MGMTAPI string // e.g. "https://auth.harmonicr.com"
 	MGMPAT  string // machine PAT with user.grant.read scope (env only)
+	// MGMTProjectID/MGMTProjectHost: config-driven (public-safe) — the grants
+	// search queries a specific project and sends the Zitadel Host header, but
+	// neither is hardcoded in the repo. Defaults preserve the current deploy.
+	MGMTProjectID   string
+	MGMTProjectHost string
 
 	// Session cookie.
 	SessionSecret string // env only, HMAC key for the cookie
@@ -73,15 +78,15 @@ type Config struct {
 	// the embedded defaults. BrandColour is the primary accent (e.g. #2A7F6F);
 	// BrandName is the wordmark shown in the header (e.g. "harmonicr Support").
 	// BrandLogo toggles the mark; BrandLogoURL overrides the embedded logo.
-	Brand         string
-	BrandName     string
-	BrandColour   string
-	BrandLogo     bool
-	BrandLogoURL  string
-	BrandTagline  string
-	BrandAccent   string
-	BrandPaper    string
-	BrandInk      string
+	Brand        string
+	BrandName    string
+	BrandColour  string
+	BrandLogo    bool
+	BrandLogoURL string
+	BrandTagline string
+	BrandAccent  string
+	BrandPaper   string
+	BrandInk     string
 }
 
 // Load reads the config from environment variables. Missing required values
@@ -89,43 +94,45 @@ type Config struct {
 // with an empty config.
 func Load() (*Config, error) {
 	cfg := &Config{
-		DBUser:          os.Getenv("DB_USERNAME"),
-		DBPassword:      os.Getenv("DB_PASSWORD"),
-		DBHost:          getenv("DB_HOST", "support-postgres"),
-		DBPort:          getenv("DB_PORT", "5432"),
-		DBName:          getenv("DB_NAME", "support"),
-		CreateAPIKey:    os.Getenv("CREATE_API_KEY"),
-		AIURL:           getenv("AI_URL", ""), // empty = AI off (no hardcoded provider)
-		AIKey:           os.Getenv("AI_KEY"),
-		AIModel:         getenv("AI_MODEL", ""), // empty = AI off until configured
-		AIEnabled:       boolDefault(getenv("AI_ENABLED", "false"), false),
-		BridgeEnabled:   boolDefault(getenv("BRIDGE_ENABLED", "false"), false),
-		WebhookEnabled:  boolDefault(getenv("WEBHOOK_ENABLED", "false"), false),
-		WebhookKey:      os.Getenv("WEBHOOK_KEY"),
-		EmailEnabled:    boolDefault(getenv("EMAIL_ENABLED", "false"), false),
-		SlackEnabled:    boolDefault(getenv("SLACK_ENABLED", "false"), false),
-		TeamsEnabled:    boolDefault(getenv("TEAMS_ENABLED", "false"), false),
-		TicketListLimit: atoiDefault(getenv("TICKET_LIST_LIMIT", "50"), 50),
-		OIDCIssuer:      getenv("OIDC_ISSUER", "https://auth.harmonicr.com"),
-		OIDCClientID:    os.Getenv("OIDC_CLIENT_ID"),
+		DBUser:           os.Getenv("DB_USERNAME"),
+		DBPassword:       os.Getenv("DB_PASSWORD"),
+		DBHost:           getenv("DB_HOST", "support-postgres"),
+		DBPort:           getenv("DB_PORT", "5432"),
+		DBName:           getenv("DB_NAME", "support"),
+		CreateAPIKey:     os.Getenv("CREATE_API_KEY"),
+		AIURL:            getenv("AI_URL", ""), // empty = AI off (no hardcoded provider)
+		AIKey:            os.Getenv("AI_KEY"),
+		AIModel:          getenv("AI_MODEL", ""), // empty = AI off until configured
+		AIEnabled:        boolDefault(getenv("AI_ENABLED", "false"), false),
+		BridgeEnabled:    boolDefault(getenv("BRIDGE_ENABLED", "false"), false),
+		WebhookEnabled:   boolDefault(getenv("WEBHOOK_ENABLED", "false"), false),
+		WebhookKey:       os.Getenv("WEBHOOK_KEY"),
+		EmailEnabled:     boolDefault(getenv("EMAIL_ENABLED", "false"), false),
+		SlackEnabled:     boolDefault(getenv("SLACK_ENABLED", "false"), false),
+		TeamsEnabled:     boolDefault(getenv("TEAMS_ENABLED", "false"), false),
+		TicketListLimit:  atoiDefault(getenv("TICKET_LIST_LIMIT", "50"), 50),
+		OIDCIssuer:       getenv("OIDC_ISSUER", "https://auth.harmonicr.com"),
+		OIDCClientID:     os.Getenv("OIDC_CLIENT_ID"),
 		OIDCClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
-		OIDCRedirectURL: getenv("OIDC_REDIRECT_URL", "https://support.harmonicr.com/callback"),
-		MGMTAPI:         getenv("MGMT_API", "https://auth.harmonicr.com"),
-		MGMPAT:          os.Getenv("MGMT_PAT"),
-		SessionSecret:   os.Getenv("SESSION_SECRET"),
-		APIListenAddr:   getenv("API_LISTEN_ADDR", ":5003"),
-		UIListenAddr:    getenv("UI_LISTEN_ADDR", ":3000"),
-		DedupWindow:     durDefault(getenv("DEDUP_WINDOW", "1h"), time.Hour),
-		RateLimit:       atoiDefault(getenv("RATE_LIMIT", "100"), 100),
-		Brand:           getenv("BRAND", "harmonicr"),
-		BrandName:       getenv("BRAND_NAME", "harmonicr Support"),
-		BrandColour:     getenv("BRAND_COLOUR", "#2A7F6F"),
-		BrandLogo:       boolDefault(getenv("BRAND_LOGO", "true"), true),
-		BrandLogoURL:    getenv("BRAND_LOGO_URL", ""),
-		BrandTagline:    getenv("BRAND_TAGLINE", ""),
-		BrandAccent:     getenv("BRAND_ACCENT", "#C4883A"),
-		BrandPaper:      getenv("BRAND_PAPER", "#FAF7F1"),
-		BrandInk:        getenv("BRAND_INK", "#26252E"),
+		OIDCRedirectURL:  getenv("OIDC_REDIRECT_URL", "https://support.harmonicr.com/callback"),
+		MGMTAPI:          getenv("MGMT_API", "https://auth.harmonicr.com"),
+		MGMPAT:           os.Getenv("MGMT_PAT"),
+		MGMTProjectID:    getenv("MGMT_PROJECT_ID", "393153369008505467"),
+		MGMTProjectHost:  getenv("MGMT_PROJECT_HOST", "auth.harmonicr.com"),
+		SessionSecret:    os.Getenv("SESSION_SECRET"),
+		APIListenAddr:    getenv("API_LISTEN_ADDR", ":5003"),
+		UIListenAddr:     getenv("UI_LISTEN_ADDR", ":3000"),
+		DedupWindow:      durDefault(getenv("DEDUP_WINDOW", "1h"), time.Hour),
+		RateLimit:        atoiDefault(getenv("RATE_LIMIT", "100"), 100),
+		Brand:            getenv("BRAND", "harmonicr"),
+		BrandName:        getenv("BRAND_NAME", "harmonicr Support"),
+		BrandColour:      getenv("BRAND_COLOUR", "#2A7F6F"),
+		BrandLogo:        boolDefault(getenv("BRAND_LOGO", "true"), true),
+		BrandLogoURL:     getenv("BRAND_LOGO_URL", ""),
+		BrandTagline:     getenv("BRAND_TAGLINE", ""),
+		BrandAccent:      getenv("BRAND_ACCENT", "#C4883A"),
+		BrandPaper:       getenv("BRAND_PAPER", "#FAF7F1"),
+		BrandInk:         getenv("BRAND_INK", "#26252E"),
 	}
 	// Fail closed on missing required secrets. Secrets are channel-scoped: a
 	// secret is required only when its channel is enabled. AI is intentionally

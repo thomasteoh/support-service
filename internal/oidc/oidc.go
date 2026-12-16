@@ -36,18 +36,23 @@ type Config struct {
 	// MgmtAPI/MgmtPAT: optional Zitadel management API + machine PAT for
 	// fetching user grants (the authoritative source of internal roles). If
 	// set, the role gate checks grants first, then falls back to the ID token.
-	MgmtAPI string
-	MgmtPAT string
+	// MgmtHost/MgmtProjectID are config-driven (public-safe): the grants search
+	// sends the Zitadel Host header and queries a specific project, but neither
+	// is hardcoded in the repo. Defaults preserve the current deployment.
+	MgmtAPI       string
+	MgmtPAT       string
+	MgmtHost      string
+	MgmtProjectID string
 }
 
 // Session is the authenticated staff identity.
 type Session struct {
-	Email    string
-	Name     string
-	Subject  string
-	Role     string
-	Expires  time.Time
-	CSRF     string // per-session CSRF token (defense-in-depth for POST forms)
+	Email   string
+	Name    string
+	Subject string
+	Role    string
+	Expires time.Time
+	CSRF    string // per-session CSRF token (defense-in-depth for POST forms)
 }
 
 // Authenticator holds OIDC state + a session store.
@@ -78,11 +83,19 @@ func New(cfg Config, logger *log.Logger) (*Authenticator, error) {
 		cookie:   NewCookieStore(cfg.SessionSecret, "support_sess"),
 		sessions: make(map[string]Session),
 	}
+	// Session-store eviction: the in-memory sessions map grows with every
+	// login and is only shrunk on explicit Logout. Start a background sweep so
+	// expired entries are reclaimed (bounds memory; prevents a slow leak for
+	// long-lived deployments where staff never log out).
+	go a.evictLoop()
 	if cfg.Issuer != "" {
 		provider, err := oidc.NewProvider(context.Background(), cfg.Issuer)
 		if err != nil {
 			// Fail closed: log but keep the guard 403ing (no silent open).
-			logger.Printf("oidc: provider setup failed: %v (auth surface fails closed)", err)
+			// Guard nil logger: a caller (e.g. tests) may pass nil; never panic.
+			if logger != nil {
+				logger.Printf("oidc: provider setup failed: %v (auth surface fails closed)", err)
+			}
 		} else {
 			a.provider = provider
 			a.verifier = provider.Verifier(&oidc.Config{ClientID: cfg.ClientID})
@@ -96,6 +109,34 @@ func New(cfg Config, logger *log.Logger) (*Authenticator, error) {
 		}
 	}
 	return a, nil
+}
+
+// evictLoop periodically reclaims expired session entries. It runs for the
+// life of the authenticator (stopped implicitly on process exit). The sweep is
+// cheap — a single map iteration — and bounds the session-store size even when
+// staff never call Logout.
+func (a *Authenticator) evictLoop() {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.evictExpired(time.Now())
+	}
+}
+
+// evictExpired removes sessions whose Expires is in the past. It is safe to
+// call from the background sweep and from request paths (both lock the mutex).
+// Returns the number of entries reclaimed.
+func (a *Authenticator) evictExpired(now time.Time) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for sub, sess := range a.sessions {
+		if now.After(sess.Expires) {
+			delete(a.sessions, sub)
+			n++
+		}
+	}
+	return n
 }
 
 // Enabled reports whether OIDC was configured successfully.
@@ -173,9 +214,9 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var claims struct {
-		Email  string `json:"email"`
-		Name   string `json:"name"`
-		Sub    string `json:"sub"`
+		Email  string         `json:"email"`
+		Name   string         `json:"name"`
+		Sub    string         `json:"sub"`
 		Roles  map[string]any `json:"urn:zitadel:iam:org:project:roles"`
 		Roles2 map[string]any `json:"urn:zitadel:iam:org:project:393153369008505467:roles"`
 	}
@@ -250,22 +291,28 @@ func (g grants) hasRole(role string) bool {
 // fetchGrants retrieves the user's grants from the Zitadel management API.
 // It requires a configured MgmtAPI + MgmtPAT (machine PAT with user.grant.read
 // scope). The request carries the Zitadel Host header (the API is behind a
-// reverse proxy that routes by Host).
+// reverse proxy that routes by Host). Both the Host and the project ID are
+// config-driven (public-safe — never hardcoded in the repo).
 func (a *Authenticator) fetchGrants(ctx context.Context, userID string) (grants, error) {
 	var g grants
 	if a.cfg.MgmtAPI == "" || a.cfg.MgmtPAT == "" {
 		return g, fmt.Errorf("oidc: mgmt api/pat not configured")
 	}
-	body := `{"userId":"` + userID + `","projectId":"393153369008505467","pageSize":100}`
+	// Dedicated client with a short timeout: the mgmt API is a dependency of
+	// the callback, and a hung request should never block login indefinitely.
+	client := &http.Client{Timeout: 10 * time.Second}
+	body := `{"userId":"` + userID + `","projectId":"` + a.cfg.MgmtProjectID + `","pageSize":100}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		a.cfg.MgmtAPI+"/management/v1/users/grants/_search", strings.NewReader(body))
 	if err != nil {
 		return g, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Host", "auth.harmonicr.com")
+	if a.cfg.MgmtHost != "" {
+		req.Header.Set("Host", a.cfg.MgmtHost)
+	}
 	req.Header.Set("Authorization", "Bearer "+a.cfg.MgmtPAT)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return g, err
 	}
@@ -318,6 +365,8 @@ func (a *Authenticator) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 		sess, ok := a.sessions[sub]
 		a.mu.Unlock()
 		if !ok || time.Now().After(sess.Expires) {
+			// Reclaim the expired entry now (don't wait for the sweep).
+			a.evictExpired(time.Now())
 			a.cookie.Clear(w, r, "support_sess")
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return

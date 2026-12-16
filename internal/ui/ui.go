@@ -26,7 +26,7 @@ import (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-//go:embed templates/logo.svg templates/favicon.png
+//go:embed templates/logo.svg templates/favicon.png static/htmx.min.js
 var staticFS embed.FS
 
 // TicketStore is the persistence the UI reads/writes.
@@ -121,14 +121,24 @@ func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logg
 
 func (s *Server) routes() chi.Router {
 	r := chi.NewRouter()
+	// Defense-in-depth: nosniff + Referrer-Policy on every app response (the
+	// Caddy layer already sets these; this covers direct-to-app and htmx swaps).
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			next.ServeHTTP(w, r)
+		})
+	})
 	// Public (login flow).
 	r.Get("/login", s.handleLogin)
 	r.Get("/login/start", s.auth.BeginLogin)
 	r.Get("/callback", s.auth.HandleCallback)
 	r.Get("/logout", s.auth.Logout)
-	// Static brand assets (public: logo, favicon).
+	// Static brand assets (public: logo, favicon) + vendored htmx.
 	r.Get("/logo.svg", s.handleLogo)
 	r.Get("/favicon.ico", s.handleFavicon)
+	r.Get("/static/htmx.min.js", s.handleHTMX)
 	// Protected (staff).
 	r.Group(func(r chi.Router) {
 		r.Use(s.authMW)
@@ -220,7 +230,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 // handleDetail shows one ticket + its comments.
 func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		s.render(w, "error", map[string]any{"Error": "invalid ticket id"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	t, err := s.store.GetTicket(ctx, id)
@@ -323,6 +337,16 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(b)
 }
 
+// handleHTMX serves the vendored htmx.min.js (public). Vendoring removes the
+// unpinned unpkg CDN dependency (supply-chain hardening): the exact version
+// ships in the image, so a third-party CDN can't be swapped or tampered with.
+func (s *Server) handleHTMX(w http.ResponseWriter, r *http.Request) {
+	b, _ := staticFS.ReadFile("static/htmx.min.js")
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(b)
+}
+
 // TriageView is the human-readable rendering of an AI triage suggestion. The
 // stored value is JSON (e.g. {"priority":"high","type":"bug","suggested_action":"..."});
 // this flattens it into labeled fields so staff see prose, not a JSON blob.
@@ -352,7 +376,11 @@ func parseTriage(raw string) TriageView {
 
 // handleCommentsPartial returns the comments list as an htmx partial.
 func (s *Server) handleCommentsPartial(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		s.logger.Printf("comments: invalid id %q", chi.URLParam(r, "id"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	comments, err := s.store.ListComments(ctx, id)
@@ -379,7 +407,11 @@ func (s *Server) handleAIDraft(w http.ResponseWriter, r *http.Request) {
 		s.renderAIDraft(w, map[string]any{"Error": "AI is disabled", "TicketID": chi.URLParam(r, "id"), "CSRF": s.csrfToken(r)})
 		return
 	}
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		s.renderAIDraft(w, map[string]any{"Error": "invalid ticket id", "TicketID": r.PathValue("id")})
+		return
+	}
 	t, err := s.store.GetTicket(r.Context(), id)
 	if err != nil {
 		s.renderAIDraft(w, map[string]any{"Error": "ticket not found", "TicketID": id})
@@ -409,7 +441,11 @@ func (s *Server) renderAIDraft(w http.ResponseWriter, data any) {
 // a comment and optionally updates status, then returns the refreshed comments
 // partial (P2 — staff approves before any write).
 func (s *Server) handleAIApply(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		s.logger.Printf("ai apply: invalid id %q", r.PathValue("id"))
+		return
+	}
 	reply := r.FormValue("reply")
 	step := r.FormValue("step")
 	status := r.FormValue("status")
@@ -455,7 +491,11 @@ func validStatus(s string) bool {
 
 // handleComment posts a staff comment (htmx form).
 func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		s.logger.Printf("add comment: invalid id %q", chi.URLParam(r, "id"))
+		return
+	}
 	body := r.FormValue("body")
 	if body == "" {
 		s.render(w, "error", map[string]any{"Error": "comment body required"})
@@ -484,7 +524,11 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 
 // handleStatus updates a ticket's status (htmx form).
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		s.logger.Printf("set status: invalid id %q", chi.URLParam(r, "id"))
+		return
+	}
 	status := r.FormValue("status")
 	if status == "" {
 		s.render(w, "error", map[string]any{"Error": "status required"})
@@ -619,6 +663,8 @@ func (s *Server) ListenAndServe() error {
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20, // 1 MiB header cap (resource-exhaustion hardening)
 	}
 	if err := srv.ListenAndServe(); err != nil {
 		return err

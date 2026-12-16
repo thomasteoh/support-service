@@ -18,20 +18,20 @@ import (
 // payload (name, company, detail, title, priority, email, engineer, type,
 // createdBy) so the bridge contract is unchanged.
 type Ticket struct {
-	ID             int64     `json:"id"`
-	Name           string    `json:"name"`
-	Company        string    `json:"company"`
-	Detail         string    `json:"detail"`
-	Title          string    `json:"title"`
-	Priority       string    `json:"priority"`
-	Email          string    `json:"email"`
-	Engineer       string    `json:"engineer"`
-	Type           string    `json:"type"`
-	CreatedBy      string    `json:"createdBy"`
-	Status         string    `json:"status"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
-	AISuggestion   string    `json:"aiSuggestion,omitempty"` // llmesh triage result (JSON)
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	Company      string    `json:"company"`
+	Detail       string    `json:"detail"`
+	Title        string    `json:"title"`
+	Priority     string    `json:"priority"`
+	Email        string    `json:"email"`
+	Engineer     string    `json:"engineer"`
+	Type         string    `json:"type"`
+	CreatedBy    string    `json:"createdBy"`
+	Status       string    `json:"status"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	AISuggestion string    `json:"aiSuggestion,omitempty"` // llmesh triage result (JSON)
 }
 
 // Store wraps the Postgres connection pool.

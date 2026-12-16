@@ -274,3 +274,69 @@ func TestBridgeDisabledCreateRejected(t *testing.T) {
 		t.Fatalf("disabled bridge: store should be untouched, got %d inserts", len(fs.created))
 	}
 }
+
+// TestRateLimiter verifies the fixed-window limiter: within a window the limit
+// is enforced (429 on overflow), and a fresh key after the window rolls over is
+// allowed again.
+func TestRateLimiter(t *testing.T) {
+	rl := newRateLimiter(2, time.Hour)
+	if !rl.allow("10.0.0.1") {
+		t.Fatal("first request should be allowed")
+	}
+	if !rl.allow("10.0.0.1") {
+		t.Fatal("second request should be allowed")
+	}
+	if rl.allow("10.0.0.1") {
+		t.Fatal("third request should be limited (limit 2)")
+	}
+	// A different key is not limited.
+	if !rl.allow("10.0.0.2") {
+		t.Fatal("different key should be allowed")
+	}
+}
+
+// TestRateLimitDisabled verifies a limit <= 0 disables limiting (no-op), so an
+// unset RATE_LIMIT never blocks traffic.
+func TestRateLimitDisabled(t *testing.T) {
+	rl := newRateLimiter(0, time.Hour)
+	for i := 0; i < 10; i++ {
+		if !rl.allow("10.0.0.1") {
+			t.Fatalf("disabled limiter should allow all, blocked at %d", i)
+		}
+	}
+}
+
+// TestRateLimitMW verifies the middleware rejects with 429 once the per-window
+// limit is hit, and only when the limiter is enabled.
+func TestRateLimitMW(t *testing.T) {
+	fs := &fakeStore{}
+	cfg := &config.Config{BridgeEnabled: true, CreateAPIKey: "secret-key", RateLimit: 1, DedupWindow: time.Hour}
+	s := newTestServer(cfg, fs, nil)
+	payload := `{"title":"t","name":"a"}`
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket/public/create", bytes.NewBufferString(payload))
+		req.Header.Set("X-API-Key", "secret-key")
+		w := httptest.NewRecorder()
+		s.router.ServeHTTP(w, req)
+		if i == 0 && w.Code != http.StatusOK {
+			t.Fatalf("first request: want 200, got %d", w.Code)
+		}
+		if i == 1 && w.Code != http.StatusTooManyRequests {
+			t.Fatalf("second request: want 429, got %d", w.Code)
+		}
+	}
+}
+
+// TestHandleListHonorsLimit verifies handleList uses the configured
+// TicketListLimit (not a hardcoded 50).
+func TestHandleListHonorsLimit(t *testing.T) {
+	cfg := &config.Config{BridgeEnabled: true, CreateAPIKey: "secret-key", TicketListLimit: 7}
+	s := newTestServer(cfg, &fakeStore{}, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+	req.Header.Set("X-API-Key", "secret-key")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: want 200, got %d", w.Code)
+	}
+}

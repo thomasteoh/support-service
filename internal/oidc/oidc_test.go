@@ -157,3 +157,36 @@ func TestBeginLoginRedirects(t *testing.T) {
 		t.Fatalf("redirect %q missing provider/code_challenge", loc)
 	}
 }
+
+// TestEvictExpired verifies expired sessions are reclaimed from the in-memory
+// store (bounds memory when staff never log out). The sweep removes only
+// expired entries; live ones are untouched.
+func TestEvictExpired(t *testing.T) {
+	a, err := New(Config{
+		Issuer:        "https://auth.harmonicr.com",
+		ClientID:      "x",
+		ClientSecret:  "s",
+		RedirectURL:   "https://support.harmonicr.com/callback",
+		SessionSecret: "secret",
+	}, nil)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	a.mu.Lock()
+	a.sessions["expired"] = Session{Subject: "expired", Expires: time.Now().Add(-time.Minute)}
+	a.sessions["live"] = Session{Subject: "live", Expires: time.Now().Add(time.Hour)}
+	a.mu.Unlock()
+
+	n := a.evictExpired(time.Now())
+	if n != 1 {
+		t.Fatalf("evict: want 1 reclaimed, got %d", n)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.sessions["expired"]; ok {
+		t.Fatal("expired session should be removed")
+	}
+	if _, ok := a.sessions["live"]; !ok {
+		t.Fatal("live session should be kept")
+	}
+}
