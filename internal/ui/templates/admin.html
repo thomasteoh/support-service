@@ -15,7 +15,12 @@
     <label>Model
       <input type="text" name="model" value="{{.Settings.Model}}" placeholder="triage-fast">
     </label>
-    <p class="muted">The llmesh model name used for triage/actioning. Must match the RBAC allow policy.</p>
+    <p class="muted">The model name for triage/actioning (generic OpenAI-compatible endpoint).</p>
+    {{if .AIURL}}
+    <p class="muted">Endpoint: {{.AIURL}} <span class="pill">configured</span></p>
+    {{else}}
+    <p class="muted">No AI endpoint configured — AI is disabled. Set AI_URL/AI_KEY/AI_MODEL in the service env.</p>
+    {{end}}
   </div>
   <div class="card">
     <h2>Listing</h2>

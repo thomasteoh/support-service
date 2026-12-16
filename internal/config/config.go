@@ -24,14 +24,27 @@ type Config struct {
 	// sends this header; the endpoint rejects requests without it.
 	CreateAPIKey string // env only
 
-	// AI via llmesh (llm.harmonicr.com, host-network — reached via Caddy route).
-	LLMESHURL string // e.g. "https://llm.harmonicr.com"
-	LLMESHKey string // team key scoped by RBAC allow policy (env only)
-	// LLMESHModel is the env default for the AI model. It is runtime-overridable
-	// through the staff admin UI (persisted in the settings table).
-	LLMESHModel     string
-	AIEnabled       bool // master AI toggle (triage + actioning)
-	TicketListLimit int  // default ticket list limit (runtime-overridable)
+	// AI (generic OpenAI-compatible endpoint — parameterisable, no hardcoded
+	// provider). The endpoint URL, API key and model are all env-driven so the
+	// repo is public-safe (no harmonicr-specific default baked in). The model
+	// is runtime-overridable through the staff admin UI (persisted settings);
+	// the key is env-only (a secret, never persisted/displayed).
+	AIURL     string // e.g. "https://llm.harmonicr.com" or any OpenAI-compatible base
+	AIKey     string // API key (env only, never committed/logged/displayed)
+	AIModel   string // model name (empty = AI off until configured)
+	AIEnabled bool   // master AI toggle (triage + actioning)
+
+	// Ticket intake channels (all parameterisable via env). Each channel can be
+	// toggled on/off independently; secrets are env-only. This makes the repo
+	// public-safe — no channel or secret is hardcoded.
+	BridgeEnabled bool   // event-triage bridge POST /api/v1/ticket/public/create
+	WebhookEnabled bool  // generic webhook intake POST /api/v1/ticket/webhook
+	WebhookKey    string // shared secret for the webhook channel (env only)
+	EmailEnabled  bool   // email channel (fed via the event-triage SMTP → bridge path)
+	SlackEnabled  bool   // Slack/Teams-style webhook intake (via the webhook channel)
+	TeamsEnabled  bool   // Teams-style webhook intake (via the webhook channel)
+
+	TicketListLimit int // default ticket list limit (runtime-overridable)
 
 	// Zitadel OIDC (UI auth, app "support").
 	OIDCIssuer    string // e.g. "https://auth.harmonicr.com"
@@ -82,10 +95,16 @@ func Load() (*Config, error) {
 		DBPort:          getenv("DB_PORT", "5432"),
 		DBName:          getenv("DB_NAME", "support"),
 		CreateAPIKey:    os.Getenv("CREATE_API_KEY"),
-		LLMESHURL:       getenv("LLMESH_URL", "https://llm.harmonicr.com"),
-		LLMESHKey:       os.Getenv("LLMESH_KEY"),
-		LLMESHModel:     getenv("LLMESH_MODEL", ""), // empty = AI off until S-1 provisioned
-		AIEnabled:       boolDefault(getenv("AI_ENABLED", "true"), true),
+		AIURL:           getenv("AI_URL", ""), // empty = AI off (no hardcoded provider)
+		AIKey:           os.Getenv("AI_KEY"),
+		AIModel:         getenv("AI_MODEL", ""), // empty = AI off until configured
+		AIEnabled:       boolDefault(getenv("AI_ENABLED", "false"), false),
+		BridgeEnabled:   boolDefault(getenv("BRIDGE_ENABLED", "false"), false),
+		WebhookEnabled:  boolDefault(getenv("WEBHOOK_ENABLED", "false"), false),
+		WebhookKey:      os.Getenv("WEBHOOK_KEY"),
+		EmailEnabled:    boolDefault(getenv("EMAIL_ENABLED", "false"), false),
+		SlackEnabled:    boolDefault(getenv("SLACK_ENABLED", "false"), false),
+		TeamsEnabled:    boolDefault(getenv("TEAMS_ENABLED", "false"), false),
 		TicketListLimit: atoiDefault(getenv("TICKET_LIST_LIMIT", "50"), 50),
 		OIDCIssuer:      getenv("OIDC_ISSUER", "https://auth.harmonicr.com"),
 		OIDCClientID:    os.Getenv("OIDC_CLIENT_ID"),
@@ -108,19 +127,21 @@ func Load() (*Config, error) {
 		BrandPaper:      getenv("BRAND_PAPER", "#FAF7F1"),
 		BrandInk:        getenv("BRAND_INK", "#26252E"),
 	}
-	// Fail closed on missing required secrets. LLMESH_KEY is intentionally
+	// Fail closed on missing required secrets. Secrets are channel-scoped: a
+	// secret is required only when its channel is enabled. AI is intentionally
 	// OPTIONAL (PRD: AI is advisory — degrade gracefully, never block ticket
-	// creation; llmesh may not be provisioned yet). OIDC_CLIENT_SECRET is
-	// intentionally OPTIONAL: the Zitadel `support` app is auth method NONE
-	// (public/PKCE) — the secret is never used by the flow (verified in
-	// oauth2: an empty secret is not sent). A missing key disables AI, not
-	// the service.
+	// creation); a missing AI_URL/KEY/MODEL disables AI, not the service.
+	// OIDC_CLIENT_SECRET is intentionally OPTIONAL: the Zitadel `support` app
+	// is auth method NONE (public/PKCE) — the secret is never used by the flow.
 	var missing []string
 	if cfg.DBPassword == "" {
 		missing = append(missing, "DB_PASSWORD")
 	}
-	if cfg.CreateAPIKey == "" {
+	if cfg.BridgeEnabled && cfg.CreateAPIKey == "" {
 		missing = append(missing, "CREATE_API_KEY")
+	}
+	if cfg.WebhookEnabled && cfg.WebhookKey == "" {
+		missing = append(missing, "WEBHOOK_KEY")
 	}
 	if cfg.OIDCClientID == "" {
 		missing = append(missing, "OIDC_CLIENT_ID")

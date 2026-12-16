@@ -1,6 +1,7 @@
-// Package llmesh is a thin OpenAI-compatible client for the harmonicr LLM
-// gateway (llm.harmonicr.com). It is used for AI-assisted ticket triage —
-// advisory only, never blocking ticket creation.
+// Package llmesh is a thin OpenAI-compatible client for a generic LLM gateway.
+// It is used for AI-assisted ticket triage — advisory only, never blocking
+// ticket creation. The base URL, API key and model are all env-driven
+// (AI_URL/AI_KEY/AI_MODEL) so no provider is hardcoded (public repo safe).
 //
 // Model access is gated by llmesh RBAC policies (S-1): the API key must be a
 // team key scoped by an allow policy on the triage model(s). The prompt

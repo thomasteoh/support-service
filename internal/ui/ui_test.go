@@ -28,6 +28,13 @@ type fakeStore struct {
 func (f *fakeStore) GetTicket(ctx context.Context, id int64) (*store.Ticket, error) {
 	return &store.Ticket{ID: id, Title: "t", Status: "open"}, nil
 }
+func (f *fakeStore) CreateTicket(ctx context.Context, t *store.Ticket) (int64, error) {
+	if t.Title == "" || t.Name == "" {
+		return 0, errors.New("missing required")
+	}
+	f.tickets = append(f.tickets, *t)
+	return int64(len(f.tickets)), nil
+}
 func (f *fakeStore) ListTickets(ctx context.Context, n int) ([]store.Ticket, error) {
 	return f.tickets, nil
 }
@@ -71,7 +78,7 @@ func newTestUI(st TicketStore, enabled bool) (*Server, error) {
 		Paper:       "#FAF7F1",
 		Ink:         "#26252E",
 		LogoEnabled: true,
-	})
+	}, "") // no AI endpoint by default (AI disabled)
 }
 
 // Brand is injected from config, never hardcoded: a custom brand changes the
@@ -462,4 +469,100 @@ func (f *fakeSettings) ListLimit() int  { return 50 }
 func (f *fakeSettings) Persist(ctx context.Context, s store.Settings) error {
 	f.persisted = s
 	return nil
+}
+
+// TestNewTicketTemplateParses verifies the new-ticket form template executes
+// (with layout) and renders the form fields.
+func TestNewTicketTemplateParses(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	w := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w, "new-ticket", map[string]any{
+		"Session": nil,
+	}); err != nil {
+		t.Fatalf("render new-ticket: %v", err)
+	}
+	if !strings.Contains(w.Body.String(), "New ticket") {
+		t.Fatalf("missing heading: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `action="/tickets/new"`) {
+		t.Fatalf("missing form action: %s", w.Body.String())
+	}
+}
+
+// TestIndexRendersFullPage verifies the /tickets route (now handleIndex)
+// renders the FULL page (layout + header), not a bare partial. This is the
+// regression test for the "No tickets yet." with no page rendering bug.
+func TestIndexRendersFullPage(t *testing.T) {
+	fs := &fakeStore{}
+	srv, err := newTestUI(fs, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/tickets", nil)
+	w := httptest.NewRecorder()
+	srv.handleIndex(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d", w.Code)
+	}
+	// The full page must include the layout chrome (header nav + brand),
+	// not just the fragment.
+	body := w.Body.String()
+	if !strings.Contains(body, "<html") || !strings.Contains(body, "<header") {
+		t.Fatalf("missing page chrome (layout/header): %s", body)
+	}
+	if !strings.Contains(body, "Tickets") {
+		t.Fatalf("missing Tickets heading: %s", body)
+	}
+}
+
+// TestHandleNewTicketCreates verifies POST /tickets/new creates a ticket and
+// redirects to its detail page. Required fields (title, name) are validated.
+func TestHandleNewTicketCreates(t *testing.T) {
+	fs := &fakeStore{}
+	srv, err := newTestUI(fs, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/tickets/new", nil)
+	req.Form = url.Values{
+		"title": {"printer jam"},
+		"name":  {"Alex"},
+	}
+	w := httptest.NewRecorder()
+	srv.handleNewTicket(w, req)
+	if w.Code != http.StatusFound {
+		t.Fatalf("want 302 (redirect), got %d", w.Code)
+	}
+	if len(fs.tickets) != 1 {
+		t.Fatalf("want 1 ticket created, got %d", len(fs.tickets))
+	}
+	if fs.tickets[0].Title != "printer jam" || fs.tickets[0].Name != "Alex" {
+		t.Fatalf("wrong ticket fields: %+v", fs.tickets[0])
+	}
+	if !strings.Contains(w.Header().Get("Location"), "/tickets/1") {
+		t.Fatalf("wrong redirect: %s", w.Header().Get("Location"))
+	}
+}
+
+// TestHandleNewTicketValidation verifies missing required fields are rejected
+// (title + name), rendering the form with an error and creating nothing.
+func TestHandleNewTicketValidation(t *testing.T) {
+	fs := &fakeStore{}
+	srv, err := newTestUI(fs, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/tickets/new", nil)
+	req.Form = url.Values{"title": {""}}
+	w := httptest.NewRecorder()
+	srv.handleNewTicket(w, req)
+	if !strings.Contains(w.Body.String(), "title and name are required") {
+		t.Fatalf("missing validation error: %s", w.Body.String())
+	}
+	if len(fs.tickets) != 0 {
+		t.Fatalf("no ticket should be created, got %d", len(fs.tickets))
+	}
 }

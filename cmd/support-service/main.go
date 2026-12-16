@@ -102,9 +102,10 @@ func run(apiOverride, uiOverride string) error {
 	}
 	defer st.Close()
 
-	// AI triage client (llmesh). The model is env-configured (LLMESH_MODEL),
-	// runtime-overridable via the staff admin UI (persisted settings).
-	ai := llmesh.New(cfg.LLMESHURL, cfg.LLMESHKey, cfg.LLMESHModel)
+	// AI triage client (generic OpenAI-compatible endpoint). The URL/key/model
+	// are env-configured (AI_URL/AI_KEY/AI_MODEL), model runtime-overridable
+	// via the staff admin UI (persisted settings). No hardcoded provider.
+	ai := llmesh.New(cfg.AIURL, cfg.AIKey, cfg.AIModel)
 
 	// Runtime settings provider: the admin UI reads/writes persisted settings;
 	// the env config supplies the defaults when the settings row is absent.
@@ -161,13 +162,17 @@ func run(apiOverride, uiOverride string) error {
 	}
 
 	// API surface (internal, bridge + staff read/update). The onTicket hook
-	// is the async AI triage (advisory); the settings provider gates it.
-	apiSrv := api.New(apiAddr, cfg.CreateAPIKey, st, onTicket, logger)
+	// is the async AI triage (advisory); the settings provider gates it. The
+	// channel toggles (bridge/webhook/email/slack/teams) are config-driven so
+	// the repo is public-safe — no channel is hardcoded.
+	apiSrv := api.New(apiAddr, cfg, st, onTicket, logger)
 
 	// Staff helpdesk UI (Caddy-fronted, Zitadel OIDC). The llmesh client is
 	// passed as the Actioner so staff can request AI drafts (P2); the settings
 	// provider supplies the runtime AI model/toggle + ticket list limit. The
 	// brand is config-driven (BRAND_* env) so the UI is branded through config.
+	// The non-secret AI endpoint (cfg.AIURL) is shown in the admin page; the
+	// key stays env-only.
 	uiSrv, err := ui.New(uiAddr, st, auth, logger, ai, settings, ui.Brand{
 		Name:        cfg.BrandName,
 		Colour:      cfg.BrandColour,
@@ -177,7 +182,7 @@ func run(apiOverride, uiOverride string) error {
 		LogoEnabled: cfg.BrandLogo,
 		LogoURL:     cfg.BrandLogoURL,
 		Tagline:     cfg.BrandTagline,
-	})
+	}, cfg.AIURL)
 	if err != nil {
 		return fmt.Errorf("ui setup: %w", err)
 	}
@@ -254,12 +259,12 @@ func (r *runtimeSettings) AIEnabled() bool {
 }
 
 // Model reports the runtime AI model. It prefers the persisted value, falling
-// back to the env default (LLMESH_MODEL); empty means AI is not usable.
+// back to the env default (AI_MODEL); empty means AI is not usable.
 func (r *runtimeSettings) Model() string {
 	if s := r.snapshot(); s != nil && s.model != "" {
 		return s.model
 	}
-	return r.cfg.LLMESHModel
+	return r.cfg.AIModel
 }
 
 // ListLimit reports the ticket list limit. It prefers the persisted value,

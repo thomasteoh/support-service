@@ -1,0 +1,47 @@
+{{define "new-ticket"}}
+{{template "head" .}}
+<h1>New ticket</h1>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<form method="post" action="/tickets/new">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <div class="card">
+    <label>Name
+      <input type="text" name="name" value="{{.Name}}" required>
+    </label>
+    <label>Email
+      <input type="email" name="email" value="{{.Email}}">
+    </label>
+    <label>Company
+      <input type="text" name="company" value="{{.Company}}">
+    </label>
+    <label>Title
+      <input type="text" name="title" value="{{.Title}}" required>
+    </label>
+    <label>Detail
+      <textarea name="detail">{{.Detail}}</textarea>
+    </label>
+    <label>Priority
+      <select name="priority">
+        <option value="low" {{if eq .Priority "low"}}selected{{end}}>low</option>
+        <option value="normal" {{if eq .Priority "normal"}}selected{{end}}>normal</option>
+        <option value="high" {{if eq .Priority "high"}}selected{{end}}>high</option>
+        <option value="urgent" {{if eq .Priority "urgent"}}selected{{end}}>urgent</option>
+      </select>
+    </label>
+    <label>Type
+      <select name="type">
+        <option value="support" {{if eq .Type "support"}}selected{{end}}>support</option>
+        <option value="bug" {{if eq .Type "bug"}}selected{{end}}>bug</option>
+        <option value="feature" {{if eq .Type "feature"}}selected{{end}}>feature</option>
+        <option value="billing" {{if eq .Type "billing"}}selected{{end}}>billing</option>
+        <option value="other" {{if eq .Type "other"}}selected{{end}}>other</option>
+      </select>
+    </label>
+    <label>Engineer
+      <input type="text" name="engineer" value="{{.Engineer}}">
+    </label>
+  </div>
+  <button type="submit">Create ticket</button>
+</form>
+{{template "foot" .}}
+{{end}}

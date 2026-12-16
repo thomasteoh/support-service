@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thomasteoh/support-service/internal/config"
 	"github.com/thomasteoh/support-service/internal/store"
 )
 
@@ -38,15 +39,21 @@ func (f *fakeStore) ListComments(ctx context.Context, ticketID int64) ([]store.C
 }
 func (f *fakeStore) Ping(ctx context.Context) error { return nil }
 
-func newTestServer(key string, st TicketStore, on func(context.Context, *store.Ticket)) *Server {
-	return New(":0", key, st, on, log.New(io.Discard, "", 0))
+// newTestServer builds a test API server with the given config. The bridge
+// channel is enabled by default (key "secret-key"); the webhook channel can be
+// toggled via cfg for the webhook tests.
+func newTestServer(cfg *config.Config, st TicketStore, on func(context.Context, *store.Ticket)) *Server {
+	if cfg == nil {
+		cfg = &config.Config{BridgeEnabled: true, CreateAPIKey: "secret-key"}
+	}
+	return New(":0", cfg, st, on, log.New(io.Discard, "", 0))
 }
 
 // TestCreateRequiresSecret verifies C-2: a request without the correct
 // X-API-Key is rejected (401); with it, the ticket is created.
 func TestCreateRequiresSecret(t *testing.T) {
 	fs := &fakeStore{}
-	s := newTestServer("secret-key", fs, nil)
+	s := newTestServer(nil, fs, nil)
 
 	payload := `{"title":"hi","name":"a","detail":"d","priority":"normal","type":"support"}`
 	body := bytes.NewBufferString(payload)
@@ -89,7 +96,7 @@ func TestCreateRequiresSecret(t *testing.T) {
 
 // TestCreateValidation verifies required-field checks: empty title/name -> 400.
 func TestCreateValidation(t *testing.T) {
-	s := newTestServer("secret-key", &fakeStore{}, nil)
+	s := newTestServer(nil, &fakeStore{}, nil)
 	for name, payload := range map[string]string{
 		"empty title": `{"title":"","name":"a","detail":"d"}`,
 		"empty name":  `{"title":"t","name":"","detail":"d"}`,
@@ -109,7 +116,7 @@ func TestCreateValidation(t *testing.T) {
 // requires the shared secret — the read/update routes are no longer open on
 // the shared bridge. Health stays open (readiness probe needs no key).
 func TestAPISurfaceGated(t *testing.T) {
-	s := newTestServer("secret-key", &fakeStore{}, nil)
+	s := newTestServer(nil, &fakeStore{}, nil)
 	// GET /ticket/{id} without key -> 401.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/ticket/1", nil)
 	w := httptest.NewRecorder()
@@ -151,7 +158,7 @@ func TestAPISurfaceGated(t *testing.T) {
 
 // TestHealth verifies the health probe returns 200 when the store pings OK.
 func TestHealth(t *testing.T) {
-	s := newTestServer("secret-key", &fakeStore{}, nil)
+	s := newTestServer(nil, &fakeStore{}, nil)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	w := httptest.NewRecorder()
 	s.router.ServeHTTP(w, req)
@@ -164,7 +171,7 @@ func TestHealth(t *testing.T) {
 func TestOnTicketAsync(t *testing.T) {
 	fs := &fakeStore{}
 	called := make(chan *store.Ticket, 1)
-	s := newTestServer("secret-key", fs, func(_ context.Context, t *store.Ticket) {
+	s := newTestServer(nil, fs, func(_ context.Context, t *store.Ticket) {
 		called <- t
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket/public/create",
@@ -182,5 +189,88 @@ func TestOnTicketAsync(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("AI hook was not called within 1s")
+	}
+}
+
+// TestWebhookRequiresSecret verifies the webhook intake route is gated by its
+// own shared secret: without the correct X-API-Key it is rejected (401); with
+// it, the ticket is created. The route only exists when WEBHOOK_ENABLED.
+func TestWebhookRequiresSecret(t *testing.T) {
+	fs := &fakeStore{}
+	cfg := &config.Config{WebhookEnabled: true, WebhookKey: "wh-secret"}
+	s := newTestServer(cfg, fs, nil)
+
+	payload := `{"title":"hi","name":"a","detail":"d","priority":"normal","type":"support"}`
+	// No X-API-Key -> 401, no insert.
+	req := httptest.NewRequest(http.MethodPost, "/webhook/ticket", bytes.NewBufferString(payload))
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("no key: want 401, got %d", w.Code)
+	}
+	if len(fs.created) != 0 {
+		t.Fatalf("no key: store should be untouched, got %d inserts", len(fs.created))
+	}
+	// Wrong key -> 401.
+	req = httptest.NewRequest(http.MethodPost, "/webhook/ticket", bytes.NewBufferString(payload))
+	req.Header.Set("X-API-Key", "wrong")
+	w = httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong key: want 401, got %d", w.Code)
+	}
+	// Correct key -> 200, {id, success:true}, one insert.
+	req = httptest.NewRequest(http.MethodPost, "/webhook/ticket", bytes.NewBufferString(payload))
+	req.Header.Set("X-API-Key", "wh-secret")
+	w = httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("good key: want 200, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"success":true`) || !strings.Contains(w.Body.String(), `"id":42`) {
+		t.Fatalf("bad response body: %s", w.Body.String())
+	}
+	if len(fs.created) != 1 {
+		t.Fatalf("want 1 insert, got %d", len(fs.created))
+	}
+}
+
+// TestWebhookDisabledRouteAbsent verifies the webhook route is ABSENT when the
+// channel is disabled — a POST to /webhook/ticket falls through to 404 (fail
+// closed, no silent open).
+func TestWebhookDisabledRouteAbsent(t *testing.T) {
+	fs := &fakeStore{}
+	cfg := &config.Config{BridgeEnabled: true, CreateAPIKey: "secret-key"}
+	s := newTestServer(cfg, fs, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook/ticket", bytes.NewBufferString(`{"title":"t","name":"a"}`))
+	req.Header.Set("X-API-Key", "anything")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled webhook: want 404, got %d", w.Code)
+	}
+	if len(fs.created) != 0 {
+		t.Fatalf("disabled webhook: store should be untouched, got %d inserts", len(fs.created))
+	}
+}
+
+// TestBridgeDisabledCreateRejected verifies the internal API surface fails
+// CLOSED when the bridge channel is disabled: a POST to the create route is
+// rejected (503 — not silently open), and the store is untouched.
+func TestBridgeDisabledCreateRejected(t *testing.T) {
+	fs := &fakeStore{}
+	cfg := &config.Config{BridgeEnabled: false, CreateAPIKey: ""}
+	s := newTestServer(cfg, fs, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket/public/create", bytes.NewBufferString(`{"title":"t","name":"a"}`))
+	req.Header.Set("X-API-Key", "anything")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled bridge: want 503, got %d", w.Code)
+	}
+	if len(fs.created) != 0 {
+		t.Fatalf("disabled bridge: store should be untouched, got %d inserts", len(fs.created))
 	}
 }

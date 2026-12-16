@@ -31,6 +31,7 @@ var staticFS embed.FS
 
 // TicketStore is the persistence the UI reads/writes.
 type TicketStore interface {
+	CreateTicket(ctx context.Context, t *store.Ticket) (int64, error)
 	GetTicket(ctx context.Context, id int64) (*store.Ticket, error)
 	ListTickets(ctx context.Context, n int) ([]store.Ticket, error)
 	SetStatus(ctx context.Context, id int64, status string) error
@@ -89,13 +90,16 @@ type Server struct {
 	router   chi.Router
 	tmpl     *template.Template
 	brand    Brand
+	// aiURL is the non-secret AI endpoint (shown in admin, never the key).
+	aiURL string
 }
 
 // New creates the UI server. auth must be non-nil (auth fails closed).
 // actioner may be nil (AI disabled) — the draft route then shows an error and
 // never writes. settings supplies runtime config (may be nil; the admin
-// routes then show a read-only fallback).
-func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logger, actioner Actioner, settings SettingsProvider, brand Brand) (*Server, error) {
+// routes then show a read-only fallback). aiURL is the non-secret AI endpoint
+// shown in the admin page (the key is env-only and never displayed).
+func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logger, actioner Actioner, settings SettingsProvider, brand Brand, aiURL string) (*Server, error) {
 	tmpl, err := template.ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -109,6 +113,7 @@ func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logg
 		logger:   logger,
 		tmpl:     tmpl,
 		brand:    brand,
+		aiURL:    aiURL,
 	}
 	s.router = s.routes()
 	return s, nil
@@ -129,7 +134,12 @@ func (s *Server) routes() chi.Router {
 		r.Use(s.authMW)
 		r.Use(s.csrfMW)
 		r.Get("/", s.handleIndex)
-		r.Get("/tickets", s.handleList)
+		// The tickets link renders the FULL page (handleIndex), not a bare
+		// partial — this fixes the "No tickets yet." with no page rendering.
+		r.Get("/tickets", s.handleIndex)
+		// New-ticket creation (staff interface).
+		r.Get("/tickets/new", s.handleNewTicketForm)
+		r.Post("/tickets/new", s.handleNewTicket)
 		r.Get("/tickets/{id}", s.handleDetail)
 		r.Post("/tickets/{id}/ai/draft", s.handleAIDraft)
 		r.Post("/tickets/{id}/ai/apply", s.handleAIApply)
@@ -181,7 +191,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleIndex lists the open tickets.
+// handleIndex lists the open tickets. It renders the FULL page (layout +
+// header) so the tickets link lands on a complete page, not a bare partial.
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -203,6 +214,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "index", map[string]any{
 		"Tickets": list,
 		"Session": s.auth.CurrentSession(r),
+		"CSRF":    s.csrfToken(r),
 	})
 }
 
@@ -237,6 +249,62 @@ func (s *Server) csrfToken(r *http.Request) string {
 		return ""
 	}
 	return sess.CSRF
+}
+
+// handleNewTicketForm renders the staff "New ticket" form (GET /tickets/new).
+func (s *Server) handleNewTicketForm(w http.ResponseWriter, r *http.Request) {
+	s.render(w, "new-ticket", map[string]any{
+		"Session": s.auth.CurrentSession(r),
+		"CSRF":    s.csrfToken(r),
+	})
+}
+
+// handleNewTicket creates a ticket from the staff form (POST /tickets/new).
+// It validates required fields (title, name), creates the ticket, and
+// redirects to its detail page. The author is the logged-in staff member.
+func (s *Server) handleNewTicket(w http.ResponseWriter, r *http.Request) {
+	title := strings.TrimSpace(r.FormValue("title"))
+	name := strings.TrimSpace(r.FormValue("name"))
+	if title == "" || name == "" {
+		s.render(w, "new-ticket", map[string]any{
+			"Error":   "title and name are required",
+			"Session": s.auth.CurrentSession(r),
+			"CSRF":    s.csrfToken(r),
+		})
+		return
+	}
+	author := ""
+	if sess := s.auth.CurrentSession(r); sess != nil {
+		author = sess.Name
+		if author == "" {
+			author = sess.Email
+		}
+	}
+	t := &store.Ticket{
+		Name:      name,
+		Company:   strings.TrimSpace(r.FormValue("company")),
+		Detail:    strings.TrimSpace(r.FormValue("detail")),
+		Title:     title,
+		Priority:  strings.TrimSpace(r.FormValue("priority")),
+		Email:     strings.TrimSpace(r.FormValue("email")),
+		Engineer:  strings.TrimSpace(r.FormValue("engineer")),
+		Type:      strings.TrimSpace(r.FormValue("type")),
+		CreatedBy: author,
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	id, err := s.store.CreateTicket(ctx, t)
+	if err != nil {
+		s.logger.Printf("new ticket: %v", err)
+		s.render(w, "new-ticket", map[string]any{
+			"Error":   "could not create ticket",
+			"Session": s.auth.CurrentSession(r),
+			"CSRF":    s.csrfToken(r),
+		})
+		return
+	}
+	// Redirect to the new ticket's detail page.
+	http.Redirect(w, r, "/tickets/"+strconv.FormatInt(id, 10), http.StatusFound)
 }
 
 // handleLogo serves the embedded harmonicr logo (public).
@@ -280,21 +348,6 @@ func parseTriage(raw string) TriageView {
 		return TriageView{SuggestedAction: raw}
 	}
 	return TriageView{Priority: v.Priority, Type: v.Type, SuggestedAction: v.SuggestedAction}
-}
-
-// handleList returns the ticket list as an htmx partial.
-func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	list, err := s.store.ListTickets(ctx, 50)
-	if err != nil {
-		s.logger.Printf("list: %v", err)
-		return
-	}
-	if list == nil {
-		list = []store.Ticket{}
-	}
-	s.render(w, "ticket-list", map[string]any{"Tickets": list})
 }
 
 // handleCommentsPartial returns the comments list as an htmx partial.
@@ -471,6 +524,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, "admin", map[string]any{
 		"Settings": st,
+		"AIURL":    s.aiURL, // non-secret endpoint; key never shown
 		"Session":  s.auth.CurrentSession(r),
 		"CSRF":     s.csrfToken(r),
 	})

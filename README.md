@@ -14,19 +14,29 @@ See the PRD: `../docs/projects/infrastructure/support-service-prd.md`.
   (`X-API-Key`, `CREATE_API_KEY`); only `/health` and `/healthz` are open
   (bridge readiness probe + container healthcheck). The bridge calls
   `POST /api/v1/ticket/public/create`; it returns `{id, success:true}` — the
-  exact Peppermint contract (C-2).
+  exact Peppermint contract (C-2). The bridge create route registers only when
+  `BRIDGE_ENABLED` is on (fail closed).
+- **Generic webhook intake** (`POST /webhook/ticket`): a separate channel gated
+  by its own shared secret (`X-API-Key`, `WEBHOOK_KEY`). It accepts the same
+  ticket payload and returns `{id, success:true}`. The route registers only
+  when `WEBHOOK_ENABLED` is on. Slack/Teams-style systems POST here; email
+  rides the event-triage SMTP → bridge path. `EMAIL_ENABLED`, `SLACK_ENABLED`
+  and `TEAMS_ENABLED` are independent channel toggles (default off).
 - **Staff UI** (`:3000`, Caddy-fronted, Zitadel OIDC) — list, view, assign,
-  comment, close tickets.
+  comment, close tickets, **and create a new ticket** (`/tickets/new`).
 - **Dedicated Postgres** (`support-postgres`) — no reuse of Peppermint's DB.
-- **AI triage/actioning** via llmesh (`llm.harmonicr.com`) — advisory,
-  async, never blocks ticket creation. Staff can request a **draft reply /
-  next step** (`POST /tickets/{id}/ai/draft`) — **staff approves before any
-  write** (`POST /tickets/{id}/ai/apply`); the draft route never mutates.
+- **AI triage/actioning** via a generic OpenAI-compatible endpoint
+  (`AI_URL`/`AI_KEY`/`AI_MODEL` env) — advisory, async, never blocks ticket
+  creation. Staff can request a **draft reply / next step**
+  (`POST /tickets/{id}/ai/draft`) — **staff approves before any write**
+  (`POST /tickets/{id}/ai/apply`); the draft route never mutates. Missing AI
+  config disables AI (not the service).
 - **Admin settings** (`/admin`, staff) — maintain runtime non-secret
-  settings: **AI model** (`LLMESH_MODEL` env default), **AI enabled** toggle
+  settings: **AI model** (`AI_MODEL` env default), **AI enabled** toggle
   (`AI_ENABLED` env default), and **ticket list limit** (`TICKET_LIST_LIMIT`
-  env default). Persisted in the `settings` table; env vars are the fallback
-  when the row is absent. Secrets are never exposed here.
+  env default). The non-secret AI endpoint (`AI_URL`) is shown (the key never
+  is). Persisted in the `settings` table; env vars are the fallback when the
+  row is absent. Secrets are never exposed here.
 
 ## Build & test
 
@@ -68,8 +78,9 @@ Dockerfile               multi-stage Go → scratch (uid 10001)
 
 ## Security notes
 
-- Secrets are env-only: `DB_PASSWORD`, `CREATE_API_KEY`, `LLMESH_KEY`,
-  `OIDC_CLIENT_SECRET`, `SESSION_SECRET` — never committed, never logged.
+- Secrets are env-only: `DB_PASSWORD`, `CREATE_API_KEY`, `WEBHOOK_KEY`,
+  `AI_KEY`, `OIDC_CLIENT_SECRET`, `SESSION_SECRET` — never committed, never
+  logged.
 - Create endpoint fails closed on missing/incorrect `X-API-Key`.
 - AI sends only ticket fields (title/detail/priority/type) — never secrets.
 - **CSRF**: every protected POST route validates a per-session token
