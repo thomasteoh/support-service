@@ -119,7 +119,11 @@ func run(apiOverride, uiOverride string) error {
 		ClientID:      cfg.OIDCClientID,
 		ClientSecret:  cfg.OIDCClientSecret,
 		RedirectURL:   cfg.OIDCRedirectURL,
-		Scopes:        []string{"openid", "email", "profile"},
+		Scopes: []string{
+			"openid", "email", "profile",
+			"urn:zitadel:iam:org:project:roles",
+			"urn:zitadel:iam:org:project:393153369008505467:roles",
+		},
 		SessionSecret: cfg.SessionSecret,
 		AdminRole:     "support",
 	}, logger)

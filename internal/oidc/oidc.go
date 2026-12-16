@@ -171,10 +171,18 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		Name   string `json:"name"`
 		Sub    string `json:"sub"`
 		Roles  map[string]any `json:"urn:zitadel:iam:org:project:roles"`
+		Roles2 map[string]any `json:"urn:zitadel:iam:org:project:393153369008505467:roles"`
 	}
 	if err := rawIDToken.Claims(&claims); err != nil {
 		http.Error(w, "claims invalid", http.StatusUnauthorized)
 		return
+	}
+	// Zitadel emits roles under the generic project-role claim OR the
+	// project-scoped claim (when project_role_assertion is enabled). Merge both
+	// so the AdminRole gate works regardless of which name the token carries.
+	roleClaims := claims.Roles
+	if len(roleClaims) == 0 {
+		roleClaims = claims.Roles2
 	}
 	sess := Session{
 		Email:   claims.Email,
@@ -183,7 +191,7 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		Expires: rawIDToken.Expiry,
 		CSRF:    newCSRF(),
 	}
-	if a.cfg.AdminRole != "" && claims.Roles[a.cfg.AdminRole] == nil {
+	if a.cfg.AdminRole != "" && roleClaims[a.cfg.AdminRole] == nil {
 		http.Error(w, "forbidden: no role", http.StatusForbidden)
 		return
 	}
