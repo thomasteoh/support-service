@@ -1,35 +1,61 @@
 {{define "admin"}}
 {{template "head" .}}
-<h1>Settings</h1>
-{{if .OK}}<p class="ok">{{.OK}}</p>{{end}}
-{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-<form method="post" action="/admin/settings">
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Operations</p>
+    <h1 class="page-title">Settings</h1>
+    <p class="page-sub">Runtime knobs for AI triage and the ticket queue. Secrets stay in the service environment and never appear here.</p>
+  </div>
+</div>
+{{if .OK}}<div class="banner ok" role="status">{{.OK}}</div>{{end}}
+{{if .Error}}<div class="banner err" role="alert">{{.Error}}</div>{{end}}
+
+<form method="post" action="/admin/settings" class="card form-card">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-  <div class="card">
-    <h2>AI</h2>
-    <label>
-      <input type="checkbox" name="ai_enabled" {{if .Settings.AIEnabled}}checked{{end}}>
-      Enable AI triage &amp; actioning
-    </label>
-    <p class="muted">When disabled, new tickets skip AI classification and the AI actioning button is hidden.</p>
-    <label>Model
-      <input type="text" name="model" value="{{.Settings.Model}}" placeholder="triage-fast">
-    </label>
-    <p class="muted">The model name for triage/actioning (generic OpenAI-compatible endpoint).</p>
-    {{if .AIURL}}
-    <p class="muted">Endpoint: {{.AIURL}} <span class="pill">configured</span></p>
-    {{else}}
-    <p class="muted">No AI endpoint configured — AI is disabled. Set AI_URL/AI_KEY/AI_MODEL in the service env.</p>
-    {{end}}
+
+  <fieldset class="form-section">
+    <legend>AI assist</legend>
+    <div class="form-grid">
+      <div class="field span2">
+        <label class="switch" for="ai-enabled">
+          <input type="checkbox" id="ai-enabled" name="ai_enabled"{{if .Settings.AIEnabled}} checked{{end}}>
+          <span class="track" aria-hidden="true"></span>
+          <span class="switch-text">Enable AI triage &amp; actioning</span>
+        </label>
+        <p class="hint">When off, new tickets skip AI classification and the draft button is hidden. Drafts are advisory — staff approve every write.</p>
+      </div>
+      <div class="field">
+        <label for="ai-model">Model</label>
+        <input id="ai-model" type="text" name="model" value="{{.Settings.Model}}" placeholder="triage-fast">
+        <p class="hint">Model name for triage and drafting (generic OpenAI-compatible endpoint).</p>
+      </div>
+      <div class="field">
+        <span class="field-label">Endpoint</span>
+        {{if .AIURL}}
+        <div class="endpoint"><span class="mono">{{.AIURL}}</span><span class="pill on"><span class="dot"></span>configured</span></div>
+        <p class="hint">The API key is env-only and never displayed.</p>
+        {{else}}
+        <div class="endpoint"><span class="pill off"><span class="dot"></span>not configured</span></div>
+        <p class="hint">No AI endpoint configured — AI is disabled. Set AI_URL/AI_KEY/AI_MODEL in the service env.</p>
+        {{end}}
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset class="form-section">
+    <legend>Queue</legend>
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-limit">Ticket list limit</label>
+        <input id="f-limit" type="number" name="limit" value="{{.Settings.TicketListLimit}}" min="1" max="500">
+        <p class="hint">How many tickets the dashboard shows.</p>
+      </div>
+    </div>
+  </fieldset>
+
+  <div class="form-actions">
+    <button type="submit">Save settings</button>
   </div>
-  <div class="card">
-    <h2>Listing</h2>
-    <label>Ticket list limit
-      <input type="number" name="limit" value="{{.Settings.TicketListLimit}}" min="1" max="500">
-    </label>
-    <p class="muted">How many tickets the dashboard shows.</p>
-  </div>
-  <button type="submit">Save settings</button>
 </form>
 {{template "foot" .}}
 {{end}}

@@ -71,6 +71,9 @@ internal/llmesh/         AI triage client (JSON contract, parse fallback)
 internal/oidc/           Zitadel OIDC SSO (PKCE, cookie session, fail-closed)
 internal/store/          Postgres persistence (tickets + comments)
 internal/ui/             staff helpdesk UI (htmx, OIDC-protected)
+internal/ui/static/      design system CSS, progressive-enhancement JS,
+                         self-hosted woff2 fonts, PWA icons
+internal/ui/templates/   server-rendered templates (layout + partials)
 compose.yaml             deploy compose (solo)
 Dockerfile               multi-stage Go → scratch (uid 10001)
 .github/workflows/       GHCR build+test+publish
@@ -88,8 +91,9 @@ Dockerfile               multi-stage Go → scratch (uid 10001)
   htmx POST forms; POSTs without a valid token are rejected (403). Defense
   in depth over the OIDC session guard.
 - **Accessibility/UX**: skip-to-content link, `aria-live` on htmx swap
-  targets (comments/AI draft), touch targets ≥ 44px, responsive table
-  overflow, and AI triage rendered as labeled fields (not raw JSON).
+  targets (comments/AI draft), touch targets ≥ 44px, labelled form fields,
+  `aria-pressed` queue filters, and AI triage rendered as labeled fields (not
+  raw JSON).
 - Runs as uid 10001 (non-root), `userns_mode keep-id`.
 - **Session-store eviction**: the OIDC in-memory session map is swept every
   10 min (and lazily on access) so expired sessions are reclaimed — bounds
@@ -105,7 +109,7 @@ Dockerfile               multi-stage Go → scratch (uid 10001)
   `unpkg.com` CDN dependency (supply-chain hardening).
 - **Security headers**: `X-Content-Type-Options: nosniff`, `Referrer-Policy:
   no-referrer`, and a Content-Security-Policy are set at the app layer and by
-  the Caddy block (defense-in-depth). CSP allows the Google Fonts + vendored
-  htmx (`script-src 'self'`).
+  the Caddy block (defense-in-depth). CSP is `'self'` only — self-hosted
+  fonts, vendored htmx (`script-src 'self'`, `font-src 'self'`).
 - **HTTP servers**: `IdleTimeout` + `MaxHeaderBytes` (1 MiB) set on both
   listeners (resource-exhaustion hardening).

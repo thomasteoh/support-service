@@ -1,10 +1,16 @@
 {{define "comments"}}
 {{range .Comments}}
-<div class="comment" style="border-bottom:1px solid var(--line);padding:8px 0">
-  <span class="muted">{{.Author}} — {{.CreatedAt.Format "Jan 02 15:04"}}</span>
-  <p>{{.Body}}</p>
-</div>
+<article class="comment">
+  <span class="avatar" aria-hidden="true">{{initials .Author}}</span>
+  <div>
+    <div class="comment-head">
+      <span class="comment-author">{{if .Author}}{{.Author}}{{else}}staff{{end}}</span>
+      <span class="comment-time">{{if not .CreatedAt.IsZero}}{{.CreatedAt.Format "02 Jan · 15:04"}}{{end}}</span>
+    </div>
+    <p class="comment-body">{{.Body}}</p>
+  </div>
+</article>
 {{else}}
-<p class="muted">No comments yet.</p>
+<p class="muted empty-inline">No comments yet. Write the first reply below.</p>
 {{end}}
 {{end}}

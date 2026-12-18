@@ -1,28 +1,33 @@
 {{define "ai-draft"}}
-<div class="card">
-  <h2>AI suggestion</h2>
-  {{if .Error}}<p class="error">{{.Error}}</p>{{else}}
+{{if .Error}}
+<div class="banner err" role="alert">{{.Error}}</div>
+{{else}}
+<div class="draft">
   {{if .Action.SuggestedReply}}
-    <p><strong>Suggested reply:</strong></p>
-    <p>{{.Action.SuggestedReply}}</p>
+  <div>
+    <p class="field-label">Suggested reply</p>
+    <div class="draft-reply">{{.Action.SuggestedReply}}</div>
+  </div>
   {{end}}
   {{if .Action.SuggestedStep}}
-    <p><strong>Suggested next step:</strong></p>
-    <p>{{.Action.SuggestedStep}}</p>
+  <p class="draft-step"><span class="field-label" style="display:inline">Next step</span> {{.Action.SuggestedStep}}</p>
   {{end}}
-  {{if .Action.Priority}}
-    <p><strong>Priority:</strong> {{.Action.Priority}}</p>
+  {{if or .Action.Priority .Action.Status}}
+  <div class="draft-pills">
+    {{if .Action.Priority}}<span class="pill prio {{.Action.Priority}}">{{.Action.Priority}}</span>{{end}}
+    {{if .Action.Status}}<span class="pill {{.Action.Status}}">{{.Action.Status}}</span>{{end}}
+  </div>
   {{end}}
-  {{if .Action.Status}}
-    <p><strong>Status:</strong> {{.Action.Status}}</p>
-  {{end}}
-  <form hx-post="/tickets/{{.TicketID}}/ai/apply" hx-target="#comments-{{.TicketID}}" hx-swap="innerHTML">
+  {{if or .Action.SuggestedReply .Action.SuggestedStep}}
+  <form class="draft-actions" hx-post="/tickets/{{.TicketID}}/ai/apply" hx-target="#comments-{{.TicketID}}" hx-swap="innerHTML" hx-indicator="#apply-ind">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
     <input type="hidden" name="reply" value="{{.Action.SuggestedReply}}">
     <input type="hidden" name="step" value="{{.Action.SuggestedStep}}">
     <input type="hidden" name="status" value="{{.Action.Status}}">
-    <button>Apply suggestion</button>
+    <button type="submit">Apply suggestion</button>
+    <span class="spinner htmx-indicator" id="apply-ind" aria-hidden="true"></span>
   </form>
   {{end}}
 </div>
+{{end}}
 {{end}}

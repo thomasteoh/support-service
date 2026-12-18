@@ -1,47 +1,95 @@
 {{define "new-ticket"}}
 {{template "head" .}}
-<h1>New ticket</h1>
-{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-<form method="post" action="/tickets/new">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-  <div class="card">
-    <label>Name
-      <input type="text" name="name" value="{{.Name}}" required>
-    </label>
-    <label>Email
-      <input type="email" name="email" value="{{.Email}}">
-    </label>
-    <label>Company
-      <input type="text" name="company" value="{{.Company}}">
-    </label>
-    <label>Title
-      <input type="text" name="title" value="{{.Title}}" required>
-    </label>
-    <label>Detail
-      <textarea name="detail">{{.Detail}}</textarea>
-    </label>
-    <label>Priority
-      <select name="priority">
-        <option value="low" {{if eq .Priority "low"}}selected{{end}}>low</option>
-        <option value="normal" {{if eq .Priority "normal"}}selected{{end}}>normal</option>
-        <option value="high" {{if eq .Priority "high"}}selected{{end}}>high</option>
-        <option value="urgent" {{if eq .Priority "urgent"}}selected{{end}}>urgent</option>
-      </select>
-    </label>
-    <label>Type
-      <select name="type">
-        <option value="support" {{if eq .Type "support"}}selected{{end}}>support</option>
-        <option value="bug" {{if eq .Type "bug"}}selected{{end}}>bug</option>
-        <option value="feature" {{if eq .Type "feature"}}selected{{end}}>feature</option>
-        <option value="billing" {{if eq .Type "billing"}}selected{{end}}>billing</option>
-        <option value="other" {{if eq .Type "other"}}selected{{end}}>other</option>
-      </select>
-    </label>
-    <label>Engineer
-      <input type="text" name="engineer" value="{{.Engineer}}">
-    </label>
+<a class="backlink" href="/tickets">
+  <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4 6 10l6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  All tickets
+</a>
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Intake</p>
+    <h1 class="page-title">New ticket</h1>
+    <p class="page-sub">Log a request that came in by phone or in person. Required fields are marked.</p>
   </div>
-  <button type="submit">Create ticket</button>
+</div>
+{{if .Error}}<div class="banner err" role="alert">{{.Error}}</div>{{end}}
+
+<form method="post" action="/tickets/new" class="card form-card">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+
+  <fieldset class="form-section">
+    <legend>Requester</legend>
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-name">Name <span class="req" aria-hidden="true">*</span></label>
+        <input id="f-name" type="text" name="name" value="{{.Name}}" required autocomplete="name" placeholder="Full name">
+      </div>
+      <div class="field">
+        <label for="f-email">Email</label>
+        <input id="f-email" type="email" name="email" value="{{.Email}}" autocomplete="email" placeholder="name@company.com">
+      </div>
+      <div class="field span2">
+        <label for="f-company">Company</label>
+        <input id="f-company" type="text" name="company" value="{{.Company}}" autocomplete="organization" placeholder="Organisation, if any">
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset class="form-section">
+    <legend>Request</legend>
+    <div class="form-grid">
+      <div class="field span2">
+        <label for="f-title">Title <span class="req" aria-hidden="true">*</span></label>
+        <input id="f-title" type="text" name="title" value="{{.Title}}" required placeholder="Short summary, e.g. Printer jam on floor 2">
+      </div>
+      <div class="field span2">
+        <label for="f-detail">Detail</label>
+        <textarea id="f-detail" name="detail" placeholder="What happened, what was tried, what is blocked">{{.Detail}}</textarea>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset class="form-section">
+    <legend>Classification</legend>
+    <div class="form-grid">
+      <div class="field span2">
+        <span class="field-label" id="prio-label">Priority</span>
+        <div class="chips-radio" role="radiogroup" aria-labelledby="prio-label">
+          <input class="sr-radio prio-low" type="radio" id="p-low" name="priority" value="low"{{if eq .Priority "low"}} checked{{end}}>
+          <label class="radio-chip" for="p-low">Low</label>
+          <input class="sr-radio prio-normal" type="radio" id="p-normal" name="priority" value="normal"{{if or (eq .Priority "normal") (eq .Priority "")}} checked{{end}}>
+          <label class="radio-chip" for="p-normal">Normal</label>
+          <input class="sr-radio prio-high" type="radio" id="p-high" name="priority" value="high"{{if eq .Priority "high"}} checked{{end}}>
+          <label class="radio-chip" for="p-high">High</label>
+          <input class="sr-radio prio-urgent" type="radio" id="p-urgent" name="priority" value="urgent"{{if eq .Priority "urgent"}} checked{{end}}>
+          <label class="radio-chip" for="p-urgent">Urgent</label>
+        </div>
+      </div>
+      <div class="field span2">
+        <span class="field-label" id="type-label">Type</span>
+        <div class="chips-radio" role="radiogroup" aria-labelledby="type-label">
+          <input class="sr-radio" type="radio" id="t-support" name="type" value="support"{{if or (eq .Type "support") (eq .Type "")}} checked{{end}}>
+          <label class="radio-chip" for="t-support">Support</label>
+          <input class="sr-radio" type="radio" id="t-bug" name="type" value="bug"{{if eq .Type "bug"}} checked{{end}}>
+          <label class="radio-chip" for="t-bug">Bug</label>
+          <input class="sr-radio" type="radio" id="t-feature" name="type" value="feature"{{if eq .Type "feature"}} checked{{end}}>
+          <label class="radio-chip" for="t-feature">Feature</label>
+          <input class="sr-radio" type="radio" id="t-billing" name="type" value="billing"{{if eq .Type "billing"}} checked{{end}}>
+          <label class="radio-chip" for="t-billing">Billing</label>
+          <input class="sr-radio" type="radio" id="t-other" name="type" value="other"{{if eq .Type "other"}} checked{{end}}>
+          <label class="radio-chip" for="t-other">Other</label>
+        </div>
+      </div>
+      <div class="field span2">
+        <label for="f-engineer">Engineer</label>
+        <input id="f-engineer" type="text" name="engineer" value="{{.Engineer}}" placeholder="Who owns the work, if known">
+      </div>
+    </div>
+  </fieldset>
+
+  <div class="form-actions">
+    <button type="submit">Create ticket</button>
+    <a class="btn ghost" href="/tickets">Cancel</a>
+  </div>
 </form>
 {{template "foot" .}}
 {{end}}

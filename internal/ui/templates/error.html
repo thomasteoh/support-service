@@ -1,5 +1,14 @@
 {{define "error"}}
 {{template "head" .}}
-<p class="error">{{.Error}}</p>
+<div class="error-page">
+  <div class="error-card">
+    <div class="mark" aria-hidden="true" style="width:44px;height:44px;border-radius:50%;background:var(--bad-soft);color:var(--bad);display:flex;align-items:center;justify-content:center;margin:0 auto 14px">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 6v5M10 14.2v.1" stroke-linecap="round"/></svg>
+    </div>
+    <h1 class="page-title">Something went wrong</h1>
+    <p class="error">{{.Error}}</p>
+    <div class="form-actions"><a class="btn" href="/tickets">Back to tickets</a></div>
+  </div>
+</div>
 {{template "foot" .}}
 {{end}}

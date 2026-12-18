@@ -1,42 +1,93 @@
 {{define "detail"}}
 {{template "head" .}}
-<h1>#{{.Ticket.ID}} — {{.Ticket.Title}}</h1>
-<div class="card">
-  <p><strong>Status:</strong> <span class="pill {{.Ticket.Status}}">{{.Ticket.Status}}</span>
-     <strong>Priority:</strong> {{.Ticket.Priority}}
-     <strong>Type:</strong> {{.Ticket.Type}}</p>
-  <p class="muted">By {{.Ticket.Name}}{{if .Ticket.Company}} ({{.Ticket.Company}}){{end}} — {{.Ticket.CreatedAt.Format "Jan 02 15:04"}}</p>
-  {{if .Ticket.Detail}}<p>{{.Ticket.Detail}}</p>{{end}}
-  {{if .Triage.SuggestedAction}}
-  <div class="card">
-    <h2>AI triage</h2>
-    {{if .Triage.Priority}}<p><strong>Priority:</strong> {{.Triage.Priority}}</p>{{end}}
-    {{if .Triage.Type}}<p><strong>Type:</strong> {{.Triage.Type}}</p>{{end}}
-    <p><strong>Suggested action:</strong> {{.Triage.SuggestedAction}}</p>
+<a class="backlink" href="/tickets">
+  <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4 6 10l6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  All tickets
+</a>
+
+<div class="detail-head">
+  <div class="ticket-head-title">
+    <span class="num">#{{.Ticket.ID}}</span>
+    <h1>{{.Ticket.Title}}</h1>
   </div>
-  {{end}}
-  <button hx-post="/tickets/{{.Ticket.ID}}/ai/draft" hx-vals='{"csrf_token": "{{.CSRF}}"}' hx-target="#ai-draft-{{.Ticket.ID}}" hx-swap="innerHTML">AI suggestion</button>
-  <div id="ai-draft-{{.Ticket.ID}}" aria-live="polite"></div>
-  <form hx-post="/tickets/{{.Ticket.ID}}/status" hx-target="#status-{{.Ticket.ID}}" hx-swap="innerHTML">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-    <select name="status">
-      <option value="open" {{if eq .Ticket.Status "open"}}selected{{end}}>open</option>
-      <option value="assigned" {{if eq .Ticket.Status "assigned"}}selected{{end}}>assigned</option>
-      <option value="closed" {{if eq .Ticket.Status "closed"}}selected{{end}}>closed</option>
-    </select>
-    <button>Update</button>
-  </form>
-  <div id="status-{{.Ticket.ID}}"></div>
+  <div class="head-pills">
+    <span class="pill {{.Ticket.Status}}"><span class="dot"></span>{{.Ticket.Status}}</span>
+    <span class="pill prio {{if .Ticket.Priority}}{{.Ticket.Priority}}{{else}}normal{{end}}">{{if .Ticket.Priority}}{{.Ticket.Priority}}{{else}}normal{{end}}</span>
+    <span class="pill type">{{if .Ticket.Type}}{{.Ticket.Type}}{{else}}support{{end}}</span>
+  </div>
 </div>
-<div class="card">
-  <h2>Comments</h2>
-  <div id="comments-{{.Ticket.ID}}" hx-get="/tickets/{{.Ticket.ID}}/comments" hx-trigger="load" aria-live="polite">
-    <p class="muted">loading…</p>
+
+<div class="detail-grid">
+  <div class="card">
+    <div class="card-head">
+      <h2 class="card-title">Request</h2>
+      <span class="muted">{{.Ticket.CreatedAt.Format "02 Jan 2006 · 15:04"}}</span>
+    </div>
+    <div class="fact-list" style="margin-bottom:14px">
+      <div class="fact"><dt>From</dt><dd>{{.Ticket.Name}}{{if .Ticket.Company}} · {{.Ticket.Company}}{{end}}{{if .Ticket.Email}} · {{.Ticket.Email}}{{end}}</dd></div>
+      {{if .Ticket.Engineer}}<div class="fact"><dt>Owner</dt><dd>{{.Ticket.Engineer}}</dd></div>{{end}}
+    </div>
+    {{if .Ticket.Detail}}<p style="white-space:pre-wrap">{{.Ticket.Detail}}</p>{{else}}<p class="muted">No detail was provided with this request.</p>{{end}}
   </div>
-  <form hx-post="/tickets/{{.Ticket.ID}}/comment" hx-target="#comments-{{.Ticket.ID}}" hx-swap="innerHTML">
+
+  <div class="sidebar">
+    <div class="card">
+      <div class="card-head"><h2 class="card-title">Status</h2></div>
+      <div class="status-live" id="status-{{.Ticket.ID}}" aria-live="polite">
+        <span class="pill {{.Ticket.Status}}"><span class="dot"></span>{{.Ticket.Status}}</span>
+      </div>
+      <form hx-post="/tickets/{{.Ticket.ID}}/status" hx-target="#status-{{.Ticket.ID}}" hx-swap="innerHTML" hx-indicator="#status-ind">
+        <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+        <div class="seg" role="group" aria-label="Set status">
+          <button type="submit" name="status" value="open"{{if eq .Ticket.Status "open"}} class="is-current" aria-current="true"{{end}}>Open</button>
+          <button type="submit" name="status" value="assigned"{{if eq .Ticket.Status "assigned"}} class="is-current" aria-current="true"{{end}}>Assigned</button>
+          <button type="submit" name="status" value="closed"{{if eq .Ticket.Status "closed"}} class="is-current" aria-current="true"{{end}}>Closed</button>
+        </div>
+        <span class="spinner htmx-indicator" id="status-ind" aria-hidden="true"></span>
+      </form>
+    </div>
+
+    <div class="card ai-card">
+      <div class="card-head"><h2 class="card-title">AI assist</h2><span class="pill soft">advisory</span></div>
+      <p class="hint">Draft a reply and next step. Nothing is written until you approve it.</p>
+      <button type="button" class="btn soft" hx-post="/tickets/{{.Ticket.ID}}/ai/draft" hx-vals='{"csrf_token": "{{.CSRF}}"}' hx-target="#ai-draft-{{.Ticket.ID}}" hx-swap="innerHTML" hx-indicator="#ai-ind">Draft suggestion</button>
+      <span class="spinner htmx-indicator" id="ai-ind" aria-hidden="true" style="margin-left:8px"></span>
+      <div id="ai-draft-{{.Ticket.ID}}" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+{{if .Triage.SuggestedAction}}
+<section class="card triage-card" style="margin-top:24px">
+  <div class="card-head"><h2 class="card-title">Triage read</h2><span class="pill soft">from intake</span></div>
+  <div class="triage">
+    {{if or .Triage.Priority .Triage.Type}}
+    <div class="pill-row">
+      {{if .Triage.Priority}}<span class="pill prio {{.Triage.Priority}}">{{.Triage.Priority}}</span>{{end}}
+      {{if .Triage.Type}}<span class="pill type">{{.Triage.Type}}</span>{{end}}
+    </div>
+    {{end}}
+    <p class="triage-action">{{.Triage.SuggestedAction}}</p>
+  </div>
+</section>
+{{end}}
+
+<div class="card" style="margin-top:24px">
+  <div class="card-head">
+    <h2 class="card-title">Conversation</h2>
+    <span class="muted">oldest first</span>
+  </div>
+  <div class="timeline-wrap" id="comments-{{.Ticket.ID}}" hx-get="/tickets/{{.Ticket.ID}}/comments" hx-trigger="load" aria-live="polite">
+    <p class="muted">Loading the thread…</p>
+  </div>
+  <form class="composer" hx-post="/tickets/{{.Ticket.ID}}/comment" hx-target="#comments-{{.Ticket.ID}}" hx-swap="innerHTML" hx-indicator="#comment-ind">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-    <textarea name="body" placeholder="Reply…"></textarea>
-    <button>Add comment</button>
+    <label class="sr-only" for="reply-body">Reply</label>
+    <textarea id="reply-body" name="body" placeholder="Write a reply to the requester…" required></textarea>
+    <div class="composer-actions">
+      <button type="submit">Send reply</button>
+      <span class="spinner htmx-indicator" id="comment-ind" aria-hidden="true"></span>
+    </div>
   </form>
 </div>
 {{template "foot" .}}

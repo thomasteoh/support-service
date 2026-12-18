@@ -566,3 +566,218 @@ func TestHandleNewTicketValidation(t *testing.T) {
 		t.Fatalf("no ticket should be created, got %d", len(fs.tickets))
 	}
 }
+
+// ---------- redesign assets & chrome ----------
+
+// TestStaticAssetsServed verifies the redesign assets are embedded and served
+// with the right content types (stylesheet, script, fonts, PWA icons, manifest).
+func TestStaticAssetsServed(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	cases := []struct {
+		path, ctype string
+	}{
+		{"/static/app.css", "text/css"},
+		{"/static/app.js", "application/javascript"},
+		{"/static/icon-192.png", "image/png"},
+		{"/static/fonts/inter-latin.woff2", "font/woff2"},
+		{"/static/fonts/source-serif-4-italic-latin.woff2", "font/woff2"},
+		{"/manifest.webmanifest", "application/manifest+json"},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, c.path, nil)
+		w := httptest.NewRecorder()
+		srv.router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: want 200, got %d", c.path, w.Code)
+			continue
+		}
+		if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, c.ctype) {
+			t.Errorf("%s: content-type %q, want prefix %q", c.path, ct, c.ctype)
+		}
+		if w.Body.Len() == 0 {
+			t.Errorf("%s: empty body", c.path)
+		}
+	}
+}
+
+// TestFontAllowlistRejectsUnknown verifies only embedded fonts are served.
+func TestFontAllowlistRejectsUnknown(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	for _, p := range []string{"/static/fonts/nope.woff2", "/static/fonts/../app.css", "/static/fonts/"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		w := httptest.NewRecorder()
+		srv.router.ServeHTTP(w, req)
+		if w.Code == http.StatusOK {
+			t.Errorf("%s: served but not allowlisted", p)
+		}
+	}
+}
+
+// TestManifestUsesBrand verifies the manifest is config-driven, not hardcoded.
+func TestManifestUsesBrand(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	srv.brand.Name = "acme desk"
+	srv.brand.Paper = "#EEEEEE"
+	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	body := w.Body.String()
+	if !strings.Contains(body, "acme desk") || !strings.Contains(body, "#EEEEEE") {
+		t.Fatalf("manifest not brand-driven: %s", body)
+	}
+}
+
+// TestLayoutHasNoExternalFontCDN verifies fonts are self-hosted and the CSP
+// no longer allows fonts.googleapis.com / fonts.gstatic.com.
+func TestLayoutHasNoExternalFontCDN(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	w := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w, "index", map[string]any{"Tickets": []store.Ticket{}}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body := w.Body.String()
+	for _, bad := range []string{"fonts.googleapis.com", "fonts.gstatic.com", "fonts.googleapis"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("page still references external font host %q", bad)
+		}
+	}
+	for _, want := range []string{"/static/app.css", "/static/app.js", "font-src 'self'", "/manifest.webmanifest", "/static/fonts/inter-latin.woff2"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+}
+
+// TestNavActiveState verifies the header marks the current section.
+func TestNavActiveState(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	w := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w, "index", map[string]any{"Nav": "tickets", "Tickets": []store.Ticket{}}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `aria-current="page"`) {
+		t.Errorf("no aria-current on active nav link")
+	}
+	if !strings.Contains(body, "is-active") {
+		t.Errorf("no active class on nav link")
+	}
+}
+
+// TestInitials covers the avatar helper (names, emails, empty, non-ASCII).
+func TestInitials(t *testing.T) {
+	cases := map[string]string{
+		"Thomas Teoh":          "TT",
+		"thomas@awry.com.au":   "T",
+		"jane.doe@example.com": "JD",
+		"":                     "?",
+		"  ":                   "?",
+		"Ana":                  "A",
+		"李 明":                  "李明",
+	}
+	for in, want := range cases {
+		if got := initials(in); got != want {
+			t.Errorf("initials(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestCountStatus covers the queue summary helper and empty tolerance.
+func TestCountStatus(t *testing.T) {
+	if got := countStatus(nil, "open"); got != 0 {
+		t.Errorf("nil slice: got %d", got)
+	}
+	ts := []store.Ticket{{Status: "open"}, {Status: "closed"}, {Status: "open"}, {Status: "assigned"}}
+	if got := countStatus(ts, "open"); got != 2 {
+		t.Errorf("open: got %d, want 2", got)
+	}
+	if got := countStatus(ts, "assigned"); got != 1 {
+		t.Errorf("assigned: got %d, want 1", got)
+	}
+}
+
+// TestQueueRendersRowsAndSummary verifies the queue renders ticket rows with
+// filter metadata and the status summary, and the empty state still shows the
+// legacy "No tickets yet." text.
+func TestQueueRendersRowsAndSummary(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	ts := []store.Ticket{
+		{ID: 1, Title: "hello", Status: "open", Priority: "high", Type: "bug", Name: "Alex", Company: "Acme"},
+		{ID: 2, Title: "printer jam", Status: "closed", Priority: "normal", Type: "support", Name: "Bea"},
+	}
+	w := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w, "index", map[string]any{"Tickets": ts}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body := w.Body.String()
+	for _, want := range []string{`data-status="open"`, `data-status="closed"`, `data-filter="closed"`, "printer jam", "Alex · Acme"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("queue missing %q", want)
+		}
+	}
+	// Summary counts render (2 tickets: one open, one closed).
+	if !strings.Contains(body, `data-filter="open"`) {
+		t.Errorf("missing open filter control")
+	}
+}
+
+// TestEmptyStateRenders verifies the empty queue has the empty-state card.
+func TestEmptyStateRenders(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	w := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w, "index", map[string]any{"Tickets": []store.Ticket{}}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "No tickets yet") || !strings.Contains(body, "Open the first ticket") {
+		t.Errorf("empty state missing copy")
+	}
+}
+
+// TestLoginIsSplitPanel verifies the login surface renders the branded split
+// layout with the SSO action, and still honours LogoEnabled=false.
+func TestLoginIsSplitPanel(t *testing.T) {
+	srv, err := newTestUI(&fakeStore{}, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	w := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w, "login", map[string]any{"Brand": srv.brand}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body := w.Body.String()
+	for _, want := range []string{"auth-shell", "Continue with Zitadel", `href="/login/start"`, "harmonicr Support"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("login missing %q", want)
+		}
+	}
+	srv.brand.LogoEnabled = false
+	w2 := httptest.NewRecorder()
+	if err := srv.tmpl.ExecuteTemplate(w2, "login", map[string]any{"Brand": srv.brand}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if strings.Contains(w2.Body.String(), `src="/logo.svg"`) {
+		t.Errorf("logo shown with LogoEnabled=false")
+	}
+}

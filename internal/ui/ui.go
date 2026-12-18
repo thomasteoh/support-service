@@ -27,6 +27,7 @@ import (
 var templatesFS embed.FS
 
 //go:embed templates/logo.svg templates/favicon.png static/htmx.min.js
+//go:embed static/app.css static/app.js static/fonts/*.woff2 static/icon-*.png
 var staticFS embed.FS
 
 // TicketStore is the persistence the UI reads/writes.
@@ -100,7 +101,13 @@ type Server struct {
 // routes then show a read-only fallback). aiURL is the non-secret AI endpoint
 // shown in the admin page (the key is env-only and never displayed).
 func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logger, actioner Actioner, settings SettingsProvider, brand Brand, aiURL string) (*Server, error) {
-	tmpl, err := template.ParseFS(templatesFS, "templates/*.html")
+	// Template helpers for presentation only: initials for avatar chips,
+	// per-status counts for the queue summary. Both tolerate missing/empty
+	// data (templates are also executed standalone in tests).
+	tmpl, err := template.New("support").Funcs(template.FuncMap{
+		"initials":    initials,
+		"countStatus": countStatus,
+	}).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +145,16 @@ func (s *Server) routes() chi.Router {
 	// Static brand assets (public: logo, favicon) + vendored htmx.
 	r.Get("/logo.svg", s.handleLogo)
 	r.Get("/favicon.ico", s.handleFavicon)
+	r.Get("/manifest.webmanifest", s.handleManifest)
 	r.Get("/static/htmx.min.js", s.handleHTMX)
+	// Redesign assets: shared stylesheet, progressive-enhancement script,
+	// self-hosted fonts and PWA icons. Whitelisted (embedded) files only.
+	r.Get("/static/app.css", s.handleStatic("static/app.css", "text/css; charset=utf-8"))
+	r.Get("/static/app.js", s.handleStatic("static/app.js", "application/javascript; charset=utf-8"))
+	r.Get("/static/icon-180.png", s.handleStatic("static/icon-180.png", "image/png"))
+	r.Get("/static/icon-192.png", s.handleStatic("static/icon-192.png", "image/png"))
+	r.Get("/static/icon-512.png", s.handleStatic("static/icon-512.png", "image/png"))
+	r.Get("/static/fonts/{file}", s.handleFont)
 	// Protected (staff).
 	r.Group(func(r chi.Router) {
 		r.Use(s.authMW)
@@ -335,6 +351,134 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	_, _ = w.Write(b)
+}
+
+// handleManifest serves the web app manifest (public). It is built from the
+// configured brand so the installed app carries the right name and colour.
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	name := s.brand.Name
+	if name == "" {
+		name = "Support"
+	}
+	paper := s.brand.Paper
+	if paper == "" {
+		paper = "#FAF7F1"
+	}
+	man := map[string]any{
+		"name":             name,
+		"short_name":       name,
+		"start_url":        "/tickets",
+		"scope":            "/",
+		"display":          "standalone",
+		"background_color": paper,
+		"theme_color":      paper,
+		"icons": []map[string]string{
+			{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+			{"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+		},
+	}
+	b, err := json.Marshal(man)
+	if err != nil {
+		http.Error(w, "manifest error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/manifest+json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(b)
+}
+
+// handleStatic serves one embedded static asset. The embed path is fixed at
+// route registration, so no user input reaches the filesystem.
+func (s *Server) handleStatic(embedPath, ctype string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		b, err := staticFS.ReadFile(embedPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(b)
+	}
+}
+
+// fontPath maps a requested font name to its fixed embedded path. Only these
+// four files are served; anything else 404s — no path traversal, no directory
+// listing, and no concatenation of user input into an embed path.
+func fontPath(name string) string {
+	switch name {
+	case "inter-latin.woff2":
+		return "static/fonts/inter-latin.woff2"
+	case "source-serif-4-latin.woff2":
+		return "static/fonts/source-serif-4-latin.woff2"
+	case "source-serif-4-italic-latin.woff2":
+		return "static/fonts/source-serif-4-italic-latin.woff2"
+	case "jetbrains-mono-latin.woff2":
+		return "static/fonts/jetbrains-mono-latin.woff2"
+	}
+	return ""
+}
+
+// handleFont serves a self-hosted woff2 from the embed dir (public).
+func (s *Server) handleFont(w http.ResponseWriter, r *http.Request) {
+	p := fontPath(r.PathValue("file"))
+	if p == "" {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := staticFS.ReadFile(p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "font/woff2")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	_, _ = w.Write(b)
+}
+
+// initials derives up to two avatar initials from a display name or email.
+// Presentation only; tolerates empty input and non-ASCII by falling back to
+// the first rune of each word.
+func initials(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "?"
+	}
+	// Email: use the part before '@' and split on '.', '-' or '_'.
+	if i := strings.IndexByte(s, '@'); i > 0 {
+		s = s[:i]
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ' ' || r == '.' || r == '-' || r == '_'
+	})
+	var out []rune
+	for _, p := range parts {
+		for _, r := range p {
+			if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r > 127 {
+				out = append(out, []rune(strings.ToUpper(string(r)))[0])
+				break
+			}
+		}
+		if len(out) == 2 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return "?"
+	}
+	return string(out)
+}
+
+// countStatus counts tickets in one status, tolerating a nil or empty slice.
+func countStatus(tickets []store.Ticket, status string) int {
+	n := 0
+	for _, t := range tickets {
+		if strings.EqualFold(t.Status, status) {
+			n++
+		}
+	}
+	return n
 }
 
 // handleHTMX serves the vendored htmx.min.js (public). Vendoring removes the

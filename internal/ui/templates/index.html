@@ -1,27 +1,74 @@
 {{define "index"}}
 {{template "head" .}}
-<h1>Tickets</h1>
-<p><a class="btn" href="/tickets/new">New ticket</a></p>
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Support desk</p>
+    <h1 class="page-title">Tickets</h1>
+    <p class="page-sub">Everything the team is working on, newest first.</p>
+  </div>
+  <a class="btn" href="/tickets/new">New ticket</a>
+</div>
+
 {{if .Tickets}}
-<table>
-  <thead>
-    <tr><th>#</th><th>Title</th><th>Priority</th><th>Type</th><th>Status</th><th>Created</th></tr>
-  </thead>
-  <tbody>
+<section class="stats" aria-label="Ticket counts">
+  <button type="button" class="stat is-active" data-filter="all" aria-pressed="true">
+    <span class="stat-n">{{len .Tickets}}</span>
+    <span class="stat-k">All tickets</span>
+  </button>
+  <button type="button" class="stat" data-filter="open" aria-pressed="false">
+    <span class="stat-n open">{{countStatus .Tickets "open"}}</span>
+    <span class="stat-k">Open</span>
+  </button>
+  <button type="button" class="stat" data-filter="assigned" aria-pressed="false">
+    <span class="stat-n assigned">{{countStatus .Tickets "assigned"}}</span>
+    <span class="stat-k">Assigned</span>
+  </button>
+  <button type="button" class="stat" data-filter="closed" aria-pressed="false">
+    <span class="stat-n closed">{{countStatus .Tickets "closed"}}</span>
+    <span class="stat-k">Closed</span>
+  </button>
+</section>
+
+<div class="toolbar">
+  <label class="search">
+    <span class="sr-only">Search tickets</span>
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5 17 17" stroke-linecap="round"/></svg>
+    <input type="search" id="ticket-search" name="q" placeholder="Search title, requester or company" autocomplete="off">
+  </label>
+  <div class="chips" role="group" aria-label="Filter by status">
+    <button type="button" class="chip is-active" data-filter="all">All</button>
+    <button type="button" class="chip" data-filter="open">Open</button>
+    <button type="button" class="chip" data-filter="assigned">Assigned</button>
+    <button type="button" class="chip" data-filter="closed">Closed</button>
+  </div>
+</div>
+
+<div class="tickets" id="ticket-list">
   {{range .Tickets}}
-    <tr>
-      <td><a href="/tickets/{{.ID}}">{{.ID}}</a></td>
-      <td>{{.Title}}</td>
-      <td>{{.Priority}}</td>
-      <td>{{.Type}}</td>
-      <td><span class="pill {{.Status}}">{{.Status}}</span></td>
-      <td class="muted">{{.CreatedAt.Format "Jan 02 15:04"}}</td>
-    </tr>
+  <a class="ticket-row" href="/tickets/{{.ID}}" data-status="{{.Status}}" data-q="{{.Title}} {{.Name}} {{.Company}} {{.Type}}">
+    <span class="ticket-id">#{{.ID}}</span>
+    <span class="ticket-main">
+      <span class="ticket-title">{{.Title}}</span>
+      <span class="ticket-sub">{{.Name}}{{if .Company}} · {{.Company}}{{end}}{{if .Type}} · {{.Type}}{{end}}</span>
+    </span>
+    <span class="ticket-pills">
+      <span class="pill prio {{if .Priority}}{{.Priority}}{{else}}normal{{end}}">{{if .Priority}}{{.Priority}}{{else}}normal{{end}}</span>
+      <span class="pill type">{{if .Type}}{{.Type}}{{else}}support{{end}}</span>
+      <span class="pill {{.Status}}">{{.Status}}</span>
+    </span>
+    <span class="ticket-date">{{.CreatedAt.Format "02 Jan"}}<br>{{.CreatedAt.Format "15:04"}}</span>
+  </a>
   {{end}}
-  </tbody>
-</table>
+</div>
+<p class="hint" id="filter-note" aria-live="polite"></p>
+
 {{else}}
-<p class="muted">No tickets yet.</p>
+<section class="empty">
+  <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h16M4 17h10" stroke-linecap="round"/></svg></div>
+  <h2>No tickets yet</h2>
+  <p>Nothing has come in from email, Slack or the bridge. When a request arrives it lands here, triaged and ready to answer.</p>
+  <a class="btn" href="/tickets/new">Open the first ticket</a>
+</section>
 {{end}}
 {{template "foot" .}}
 {{end}}

@@ -3,79 +3,71 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if .Title}}{{.Title}}{{else}}Support{{end}}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{if .Title}}{{.Title}}{{else}}{{if .Brand.Name}}{{.Brand.Name}}{{else}}Support{{end}}{{end}}</title>
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400;1,8..60,600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="{{.Brand.Paper}}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="{{.Brand.Name}}">
+<!-- Fonts are self-hosted (static/fonts, latin woff2) — no external font CDN. -->
+<link rel="preload" href="/static/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/source-serif-4-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
 <!-- Vendored htmx (served from /static/htmx.min.js) — no unpinned CDN dependency. -->
-<script src="/static/htmx.min.js"></script>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; script-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'">
 <meta http-equiv="X-Content-Type-Options" content="nosniff">
 <meta http-equiv="Referrer-Policy" content="no-referrer">
 <style>
+/* Brand tokens come from config (BRAND_* env) and are injected per render.
+   Structure, spacing and type live in /static/app.css; derived tints there
+   are color-mix() of --teal / --ochre so the palette follows config. */
 :root {
-  --paper:{{.Brand.Paper}}; --paper-deep:#F2EDE4; --card:#FFFFFF;
-  --ink:{{.Brand.Ink}}; --ink-2:#5C5A66; --ink-3:#97949E; --line:#E3DDD2;
-  --teal:{{.Brand.Colour}}; --teal-deep:#1D5F53; --teal-soft:#E3EFEC; --ochre:{{.Brand.Accent}};
-  --ok:#2E9E5B; --warn:#C8A23A; --bad:#C0392B;
-  --serif:'Source Serif 4',Georgia,serif; --sans:'Inter',system-ui,sans-serif; --mono:'JetBrains Mono',monospace;
-}
-body { font:15px/1.5 var(--sans); background:var(--paper); color:var(--ink); margin:0; }
-header { background:var(--teal); color:#fff; padding:10px 20px; display:flex; gap:20px; align-items:center; }
-header a { color:#fff; text-decoration:none; }
-header .right { margin-left:auto; }
-header .brand { display:flex; align-items:center; gap:10px; font-family:var(--serif); font-weight:600; font-size:18px; }
-header .brand img { height:28px; width:28px; }
-main { max-width:1000px; margin:24px auto; padding:0 20px; }
-.skip-link { position:absolute; left:-999px; top:0; background:var(--teal); color:#fff; padding:8px 12px; border-radius:0 0 4px 4px; }
-.skip-link:focus { left:0; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:16px; margin-bottom:16px; }
-.pill { display:inline-block; padding:2px 8px; border-radius:12px; font-size:12px; }
-.pill.open { background:var(--teal-soft); color:var(--teal-deep); }
-.pill.assigned { background:#FDF3D8; color:#7A5A1A; }
-.pill.closed { background:#E9F6EC; color:#1A7A3A; }
-table { width:100%; border-collapse:collapse; }
-th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
-th { color:var(--ink-3); font-size:13px; }
-.muted { color:var(--ink-3); font-size:13px; }
-textarea { width:100%; box-sizing:border-box; min-height:80px; }
-button { background:var(--teal); color:#fff; border:0; padding:12px 18px; border-radius:4px; cursor:pointer; min-height:44px; min-width:44px; font-size:15px; }
-button:hover { background:var(--teal-deep); }
-a.btn { display:inline-block; background:var(--teal); color:#fff; text-decoration:none; padding:12px 18px; border-radius:4px; min-height:44px; min-width:44px; font-size:15px; }
-a.btn:hover { background:var(--teal-deep); }
-.error { color:var(--bad); }
-.ok { color:var(--ok); }
-/* Responsive: scroll tables horizontally instead of overflowing the viewport. */
-.table-wrap { overflow-x:auto; }
-/* Mobile: stack header nav and let cards breathe. */
-@media (max-width:600px) {
-  main { padding:0 12px; }
-  header { flex-wrap:wrap; gap:10px; }
-  .card { padding:12px; }
+  --paper:{{.Brand.Paper}}; --ink:{{.Brand.Ink}}; --teal:{{.Brand.Colour}}; --ochre:{{.Brand.Accent}};
 }
 </style>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
-<header>
-  <span class="brand">
-    {{if .Brand.LogoEnabled}}<img src="/logo.svg" alt="">{{end}}
-    {{.Brand.Name}}
-    {{if .Brand.Tagline}}<small style="color:#fff;opacity:.8;">{{.Brand.Tagline}}</small>{{end}}
-  </span>
-  <a href="/tickets">Tickets</a>
-  <a href="/admin">Admin</a>
-  <span class="right">
-    {{if .Session}}<span>{{.Session.Name}}</span> <a href="/logout">logout</a>{{end}}
-  </span>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="/tickets">
+      {{if .Brand.LogoEnabled}}<span class="brand-mark"><img src="/logo.svg" alt="" width="22" height="22"></span>{{end}}
+      <span class="brand-text">
+        <span class="brand-name">{{.Brand.Name}}</span>
+        {{if .Brand.Tagline}}<span class="brand-tag">{{.Brand.Tagline}}</span>{{end}}
+      </span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="nav-link{{if eq .Nav "tickets"}} is-active{{end}}" href="/tickets"{{if eq .Nav "tickets"}} aria-current="page"{{end}}>Tickets</a>
+      <a class="nav-link{{if eq .Nav "admin"}} is-active{{end}}" href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Settings</a>
+    </nav>
+    <div class="user">
+      {{if .Session}}
+      <span class="user-chip">
+        <span class="avatar" aria-hidden="true">{{if .Session.Name}}{{initials .Session.Name}}{{else}}{{initials .Session.Email}}{{end}}</span>
+        <span class="user-name">{{if .Session.Name}}{{.Session.Name}}{{else}}{{.Session.Email}}{{end}}</span>
+      </span>
+      <a class="signout" href="/logout">Sign out</a>
+      {{end}}
+    </div>
+  </div>
 </header>
-<main id="main">
+<main id="main" class="wrap">
 {{end}}
 
 {{define "foot"}}
 </main>
+<footer class="site-foot">
+  <div class="foot-inner">
+    <span>{{if .Brand.Name}}{{.Brand.Name}}{{end}}{{if .Brand.Tagline}} · {{.Brand.Tagline}}{{end}}</span>
+    <span class="foot-right">Staff helpdesk</span>
+  </div>
+</footer>
 </body>
 </html>
 {{end}}
