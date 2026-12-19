@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +92,14 @@ CREATE TABLE IF NOT EXISTS settings (
 	ticket_list_limit INTEGER NOT NULL DEFAULT 50,
 	updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Additive migrations for existing deployments (IF NOT EXISTS keeps this
+-- idempotent). bridge_enabled/webhook_enabled are NULLABLE on purpose: NULL
+-- means "follow the env default" (BRIDGE_ENABLED/WEBHOOK_ENABLED); an explicit
+-- value is an admin override saved from the settings page.
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS temperature DOUBLE PRECISION NOT NULL DEFAULT 0.2;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS max_tokens INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS bridge_enabled BOOLEAN;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS webhook_enabled BOOLEAN;
 `
 	_, err := pool.Exec(ctx, ddl)
 	return err
@@ -214,10 +223,18 @@ type Comment struct {
 // Settings is the runtime-configurable service settings, persisted in the
 // settings table (one row). Secrets are NEVER stored here — the admin UI
 // manages only non-secret operational values.
+//
+// BridgeEnabled/WebhookEnabled are optional overrides: nil means "no admin
+// override — follow the env default" (BRIDGE_ENABLED / WEBHOOK_ENABLED). A
+// non-nil value is an explicit admin choice from the settings page.
 type Settings struct {
-	AIEnabled       bool   `json:"aiEnabled"`
-	Model           string `json:"model"`
-	TicketListLimit int    `json:"ticketListLimit"`
+	AIEnabled       bool     `json:"aiEnabled"`
+	Model           string   `json:"model"`
+	Temperature     float64  `json:"temperature"`
+	MaxTokens       int      `json:"maxTokens"`
+	TicketListLimit int      `json:"ticketListLimit"`
+	BridgeEnabled   *bool    `json:"bridgeEnabled,omitempty"`
+	WebhookEnabled  *bool    `json:"webhookEnabled,omitempty"`
 }
 
 // AddComment appends a staff comment to a ticket.
@@ -255,31 +272,48 @@ func (s *Store) ListComments(ctx context.Context, ticketID int64) ([]Comment, er
 // Ping verifies the DB is reachable (health/readiness probe).
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-// GetSettings loads the runtime settings row (id=1). Missing row returns the
-// zero Settings (the caller falls back to env defaults).
-func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
+// GetSettings loads the runtime settings row (id=1). The bool reports whether
+// the row exists: false means the caller falls back to the env defaults
+// (distinguishing "no row" from a row that happens to hold zero values).
+func (s *Store) GetSettings(ctx context.Context) (Settings, bool, error) {
 	var st Settings
+	var bridge, webhook sql.NullBool
 	err := s.pool.QueryRow(ctx,
-		`SELECT ai_enabled, model, ticket_list_limit FROM settings WHERE id=1`).
-		Scan(&st.AIEnabled, &st.Model, &st.TicketListLimit)
+		`SELECT ai_enabled, model, temperature, max_tokens, ticket_list_limit,
+		        bridge_enabled, webhook_enabled
+		 FROM settings WHERE id=1`).
+		Scan(&st.AIEnabled, &st.Model, &st.Temperature, &st.MaxTokens, &st.TicketListLimit,
+			&bridge, &webhook)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Settings{}, nil
+		return Settings{}, false, nil
 	}
 	if err != nil {
-		return Settings{}, fmt.Errorf("get settings: %w", err)
+		return Settings{}, false, fmt.Errorf("get settings: %w", err)
 	}
-	return st, nil
+	if bridge.Valid {
+		b := bridge.Bool
+		st.BridgeEnabled = &b
+	}
+	if webhook.Valid {
+		w := webhook.Bool
+		st.WebhookEnabled = &w
+	}
+	return st, true, nil
 }
 
 // UpdateSettings upserts the runtime settings row (id=1) with the given
 // values. It never touches secrets — only operational values.
 func (s *Store) UpdateSettings(ctx context.Context, st Settings) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO settings (id, ai_enabled, model, ticket_list_limit, updated_at)
-		VALUES (1, $1, $2, $3, now())
+		INSERT INTO settings (id, ai_enabled, model, temperature, max_tokens,
+		                      ticket_list_limit, bridge_enabled, webhook_enabled, updated_at)
+		VALUES (1, $1, $2, $3, $4, $5, $6, $7, now())
 		ON CONFLICT (id) DO UPDATE SET
-			ai_enabled=$1, model=$2, ticket_list_limit=$3, updated_at=now()`,
-		st.AIEnabled, st.Model, st.TicketListLimit)
+			ai_enabled=$1, model=$2, temperature=$3, max_tokens=$4,
+			ticket_list_limit=$5, bridge_enabled=$6, webhook_enabled=$7,
+			updated_at=now()`,
+		st.AIEnabled, st.Model, st.Temperature, st.MaxTokens,
+		st.TicketListLimit, st.BridgeEnabled, st.WebhookEnabled)
 	if err != nil {
 		return fmt.Errorf("update settings: %w", err)
 	}

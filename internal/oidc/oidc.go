@@ -32,7 +32,13 @@ type Config struct {
 	RedirectURL   string // e.g. https://support.harmonicr.com/callback
 	Scopes        []string
 	SessionSecret string // HMAC key for the session cookie
-	AdminRole     string // optional Zitadel role gate (e.g. "support")
+	// StaffRole is the Zitadel role key required to obtain a session at all
+	// (the helpdesk staff gate, e.g. "support"). Empty disables the gate.
+	StaffRole string
+	// AdminRole is the second-tier role key required for the /admin settings
+	// surface (e.g. "admin"). Empty means no second tier — any staff session
+	// may use /admin. The staff gate above still applies.
+	AdminRole string
 	// MgmtAPI/MgmtPAT: optional Zitadel management API + machine PAT for
 	// fetching user grants (the authoritative source of internal roles). If
 	// set, the role gate checks grants first, then falls back to the ID token.
@@ -50,7 +56,13 @@ type Session struct {
 	Email   string
 	Name    string
 	Subject string
-	Role    string
+	Role    string // staff role key that admitted this session (StaffRole)
+	// Admin reports whether the identity holds the second-tier AdminRole
+	// (computed from the authoritative grants at login). False when no
+	// AdminRole is configured — AdminAllowed then treats every staff session
+	// as allowed.
+	Admin   bool
+	Roles   []string // all project role keys seen at login (display/debug)
 	Expires time.Time
 	CSRF    string // per-session CSRF token (defense-in-depth for POST forms)
 }
@@ -213,54 +225,87 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "id_token invalid", http.StatusUnauthorized)
 		return
 	}
-	var claims struct {
-		Email  string         `json:"email"`
-		Name   string         `json:"name"`
-		Sub    string         `json:"sub"`
-		Roles  map[string]any `json:"urn:zitadel:iam:org:project:roles"`
-		Roles2 map[string]any `json:"urn:zitadel:iam:org:project:393153369008505467:roles"`
-	}
+	// Claims are decoded into a map rather than a fixed struct so the
+	// project-scoped role claim is built from the configured project ID
+	// (MGMT_PROJECT_ID) — no Zitadel project ID is hardcoded in the repo.
+	var claims map[string]any
 	if err := rawIDToken.Claims(&claims); err != nil {
 		http.Error(w, "claims invalid", http.StatusUnauthorized)
 		return
 	}
+	email, _ := claims["email"].(string)
+	name, _ := claims["name"].(string)
+	sub, _ := claims["sub"].(string)
 	// Zitadel emits roles under the generic project-role claim OR the
 	// project-scoped claim (when project_role_assertion is enabled). Merge both
-	// so the AdminRole gate works regardless of which name the token carries.
-	roleClaims := claims.Roles
-	if len(roleClaims) == 0 {
-		roleClaims = claims.Roles2
-	}
-	sess := Session{
-		Email:   claims.Email,
-		Name:    claims.Name,
-		Subject: claims.Sub,
-		Expires: rawIDToken.Expiry,
-		CSRF:    newCSRF(),
-	}
+	// so the role gates work regardless of which name the token carries.
+	roleKeys := claimRoleKeys(claims, a.cfg.MgmtProjectID)
 	// Authoritative role source: this OIDC app lives in a PUBLIC project, so
 	// internal roles do NOT ride the ID token. Fetch the user's grants from
-	// the Zitadel management API and use those to gate the AdminRole. Falls
-	// back to the ID token claim when no management PAT is configured.
-	hasRole := roleClaims[a.cfg.AdminRole] != nil
+	// the Zitadel management API and use those to gate staff + admin access.
+	// Falls back to the ID token claim when no management PAT is configured.
 	if a.cfg.MgmtPAT != "" {
-		if grants, gerr := a.fetchGrants(ctx, claims.Sub); gerr == nil {
-			hasRole = grants.hasRole(a.cfg.AdminRole)
+		if gr, gerr := a.fetchGrants(ctx, sub); gerr == nil {
+			roleKeys = gr.roleKeys()
 		} else {
-			log.Printf("oidc: fetchGrants failed (user %s): %v", claims.Sub, gerr)
+			log.Printf("oidc: fetchGrants failed (user %s): %v", sub, gerr)
 		}
 	}
-	if a.cfg.AdminRole != "" && !hasRole {
+	// Staff gate: without StaffRole a user cannot obtain a session at all.
+	if a.cfg.StaffRole != "" && !containsRole(roleKeys, a.cfg.StaffRole) {
 		http.Error(w, "forbidden: no role", http.StatusForbidden)
 		return
 	}
-	sess.Role = a.cfg.AdminRole
+	sess := Session{
+		Email:   email,
+		Name:    name,
+		Subject: sub,
+		Role:    a.cfg.StaffRole,
+		Admin:   a.cfg.AdminRole != "" && containsRole(roleKeys, a.cfg.AdminRole),
+		Roles:   roleKeys,
+		Expires: rawIDToken.Expiry,
+		CSRF:    newCSRF(),
+	}
 	a.mu.Lock()
-	a.sessions[claims.Sub] = sess
+	a.sessions[sub] = sess
 	a.mu.Unlock()
 	// Set the session cookie (HMAC-signed, HttpOnly, SameSite=Lax).
-	a.cookie.Set(w, r, "support_sess", claims.Sub, time.Until(rawIDToken.Expiry))
+	a.cookie.Set(w, r, "support_sess", sub, time.Until(rawIDToken.Expiry))
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// claimRoleKeys extracts the project role keys carried by an ID-token claim
+// map. Zitadel emits them either under the generic project-role claim
+// "urn:zitadel:iam:org:project:roles" or under the project-scoped claim
+// "urn:zitadel:iam:org:project:<projectID>:roles". Both are checked; the
+// project-scoped claim name is built from the configured project ID so no
+// Zitadel project ID is hardcoded in the repo.
+func claimRoleKeys(claims map[string]any, projectID string) []string {
+	names := []string{"urn:zitadel:iam:org:project:roles"}
+	if projectID != "" {
+		names = append(names, "urn:zitadel:iam:org:project:"+projectID+":roles")
+	}
+	var out []string
+	for _, n := range names {
+		m, ok := claims[n].(map[string]any)
+		if !ok {
+			continue
+		}
+		for k := range m {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// containsRole reports whether the role key list contains role.
+func containsRole(roles []string, role string) bool {
+	for _, r := range roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
 }
 
 // grant is a single user-grant row from the Zitadel management API. The
@@ -276,16 +321,13 @@ type grants struct {
 	Result []grant `json:"result"`
 }
 
-// hasRole reports whether any grant row carries the named role key.
-func (g grants) hasRole(role string) bool {
+// roleKeys flattens every role key across all grant rows.
+func (g grants) roleKeys() []string {
+	var out []string
 	for _, gr := range g.Result {
-		for _, k := range gr.RoleKeys {
-			if k == role {
-				return true
-			}
-		}
+		out = append(out, gr.RoleKeys...)
 	}
-	return false
+	return out
 }
 
 // fetchGrants retrieves the user's grants from the Zitadel management API.
@@ -389,6 +431,17 @@ func (a *Authenticator) CurrentSession(r *http.Request) *Session {
 		return nil
 	}
 	return &sess
+}
+
+// AdminAllowed reports whether the session may use the /admin settings
+// surface. When AdminRole is unset there is no second tier: any staff session
+// is allowed. Otherwise the Admin flag computed at login from the
+// authoritative grants decides.
+func (a *Authenticator) AdminAllowed(sess *Session) bool {
+	if a.cfg.AdminRole == "" {
+		return true
+	}
+	return sess != nil && sess.Admin
 }
 
 // Logout clears the session and the SSO cookie.

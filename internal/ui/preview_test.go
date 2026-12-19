@@ -56,9 +56,18 @@ func TestPreviewPages(t *testing.T) {
 	write("empty.html", "index", map[string]any{"Tickets": []store.Ticket{}, "Session": sess, "CSRF": "tok", "Nav": "tickets"})
 	write("detail.html", "detail", map[string]any{"Ticket": &ts[0], "Comments": comments, "Session": sess, "CSRF": "tok", "Nav": "tickets", "Triage": TriageView{Priority: "high", Type: "support", SuggestedAction: "Reset the print spooler and confirm the floor-2 queue drains."}})
 	write("new-ticket.html", "new-ticket", map[string]any{"Session": sess, "CSRF": "tok", "Nav": "tickets"})
-	write("admin.html", "admin", map[string]any{"Settings": store.Settings{AIEnabled: true, Model: "triage-fast", TicketListLimit: 50}, "AIURL": "https://llm.harmonicr.com/v1", "Session": sess, "CSRF": "tok", "Nav": "admin"})
-	write("admin-ok.html", "admin", map[string]any{"Settings": store.Settings{AIEnabled: true, Model: "triage-fast", TicketListLimit: 50}, "AIURL": "https://llm.harmonicr.com/v1", "OK": "settings saved", "Session": sess, "CSRF": "tok", "Nav": "admin"})
-	write("admin-off.html", "admin", map[string]any{"Settings": store.Settings{AIEnabled: false, Model: "triage-fast", TicketListLimit: 50}, "Session": sess, "CSRF": "tok", "Nav": "admin"})
+	env := EnvState{BridgeEnv: true, BridgeKeySet: true, WebhookEnv: false, RateLimit: 0, DedupWindow: "1h0m0s", OIDCIssuer: "https://auth.harmonicr.com", StaffRole: "support", AdminRole: "admin", BrandName: "harmonicr Support"}
+	base := store.Settings{AIEnabled: true, Model: "triage-fast", Temperature: 0.2, MaxTokens: 300, TicketListLimit: 50}
+	write("admin.html", "admin", map[string]any{"Settings": base, "AIURL": "https://llm.harmonicr.com/v1", "Env": env, "BridgeMode": "env", "WebhookMode": "env", "Persisted": true, "Session": sess, "CSRF": "tok", "Nav": "admin", "IsAdmin": true})
+	write("admin-ok.html", "admin", map[string]any{"Settings": base, "AIURL": "https://llm.harmonicr.com/v1", "Env": env, "BridgeMode": "env", "WebhookMode": "env", "Persisted": true, "OK": "settings saved", "Session": sess, "CSRF": "tok", "Nav": "admin", "IsAdmin": true})
+	off := base
+	off.AIEnabled = false
+	write("admin-off.html", "admin", map[string]any{"Settings": off, "Env": env, "BridgeMode": "on", "WebhookMode": "off", "Persisted": true, "Session": sess, "CSRF": "tok", "Nav": "admin", "IsAdmin": true})
+	// Avatar fallback: a session with no usable name/email renders the generic
+	// silhouette (never a "?" glyph).
+	anon := &oidc.Session{}
+	write("avatar-silhouette.html", "index", map[string]any{"Tickets": []store.Ticket{}, "Session": anon, "CSRF": "tok", "Nav": "tickets"})
+	write("comments-noauthor.html", "comments", map[string]any{"Comments": []store.Comment{{ID: 3, TicketID: 42, Body: "No author on this comment.", Author: "", CreatedAt: now.Add(-1 * time.Hour)}}})
 	write("login.html", "login", map[string]any{"Brand": srv.brand})
 	write("error.html", "error", map[string]any{"Error": "ticket not found", "Session": sess, "Nav": "tickets"})
 	write("ai-draft.html", "ai-draft", map[string]any{"TicketID": 42, "CSRF": "tok", "Action": llmesh.Action{SuggestedReply: "Hi Mara — the spooler on floor 2 was wedged. It is clear now; if it recurs, restart the Print Spooler service on the host.", SuggestedStep: "escalate to engineering", Status: "assigned"}})

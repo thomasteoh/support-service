@@ -1,7 +1,7 @@
 {{define "comments"}}
 {{range .Comments}}
 <article class="comment">
-  <span class="avatar" aria-hidden="true">{{initials .Author}}</span>
+  <span class="avatar" aria-hidden="true">{{template "avatar" (initials .Author)}}</span>
   <div>
     <div class="comment-head">
       <span class="comment-author">{{if .Author}}{{.Author}}{{else}}staff{{end}}</span>

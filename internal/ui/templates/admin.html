@@ -4,7 +4,7 @@
   <div>
     <p class="eyebrow">Operations</p>
     <h1 class="page-title">Settings</h1>
-    <p class="page-sub">Runtime knobs for AI triage and the ticket queue. Secrets stay in the service environment and never appear here.</p>
+    <p class="page-sub">Runtime settings for AI triage, intake channels and the ticket queue. Administrator-only. Secrets stay in the service environment and never appear here.</p>
   </div>
 </div>
 {{if .OK}}<div class="banner ok" role="status">{{.OK}}</div>{{end}}
@@ -36,8 +36,60 @@
         <p class="hint">The API key is env-only and never displayed.</p>
         {{else}}
         <div class="endpoint"><span class="pill off"><span class="dot"></span>not configured</span></div>
-        <p class="hint">No AI endpoint configured — AI is disabled. Set AI_URL/AI_KEY/AI_MODEL in the service env.</p>
+        <p class="hint">No AI endpoint configured — AI is disabled. Set AI_URL/AI_KEY in the service env.</p>
         {{end}}
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset class="form-section">
+    <legend>AI behaviour</legend>
+    <div class="form-grid">
+      <div class="field">
+        <label for="ai-temperature">Temperature</label>
+        <input id="ai-temperature" type="number" name="temperature" value="{{.Settings.Temperature}}" min="0" max="2" step="0.05">
+        <p class="hint">Sampling temperature, 0 to 2. Lower is more deterministic. Default 0.2.</p>
+      </div>
+      <div class="field">
+        <label for="ai-max-tokens">Max tokens</label>
+        <input id="ai-max-tokens" type="number" name="max_tokens" value="{{.Settings.MaxTokens}}" min="1" max="4096">
+        <p class="hint">Completion token cap, 1 to 4096. Default 300.</p>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset class="form-section">
+    <legend>Integrations</legend>
+    <div class="form-grid">
+      <div class="field">
+        <label for="bridge-mode">Bridge channel</label>
+        <select id="bridge-mode" name="bridge_mode">
+          <option value="env"{{if eq .BridgeMode "env"}} selected{{end}}>Follow env ({{if .Env.BridgeEnv}}on{{else}}off{{end}})</option>
+          <option value="on"{{if eq .BridgeMode "on"}} selected{{end}}>On</option>
+          <option value="off"{{if eq .BridgeMode "off"}} selected{{end}}>Off</option>
+        </select>
+        <p class="hint">event-triage bridge, <span class="mono">POST /api/v1/ticket/public/create</span>.</p>
+        <div class="endpoint">{{if .Env.BridgeKeySet}}<span class="pill on"><span class="dot"></span>API key set</span>{{else}}<span class="pill off"><span class="dot"></span>API key missing</span>{{end}}</div>
+      </div>
+      <div class="field">
+        <label for="webhook-mode">Webhook channel</label>
+        <select id="webhook-mode" name="webhook_mode">
+          <option value="env"{{if eq .WebhookMode "env"}} selected{{end}}>Follow env ({{if .Env.WebhookEnv}}on{{else}}off{{end}})</option>
+          <option value="on"{{if eq .WebhookMode "on"}} selected{{end}}>On</option>
+          <option value="off"{{if eq .WebhookMode "off"}} selected{{end}}>Off</option>
+        </select>
+        <p class="hint">Generic intake, <span class="mono">POST /webhook/ticket</span>. Slack/Teams-style systems POST here.</p>
+        <div class="endpoint">{{if .Env.WebhookKeySet}}<span class="pill on"><span class="dot"></span>API key set</span>{{else}}<span class="pill off"><span class="dot"></span>API key missing</span>{{end}}</div>
+      </div>
+      <div class="field span2">
+        <span class="field-label">Other channels</span>
+        <div class="endpoint"><span class="pill soft"><span class="dot"></span>email → bridge</span><span class="pill soft"><span class="dot"></span>Slack/Teams → webhook</span></div>
+        <p class="hint">Email rides the event-triage SMTP path into the bridge channel. Slack and Teams post the webhook channel. There are no separate handlers in this service.</p>
+      </div>
+      <div class="field">
+        <span class="field-label">Rate limit</span>
+        <div class="endpoint"><span class="mono">{{if .Env.RateLimit}}{{.Env.RateLimit}} per {{.Env.DedupWindow}}{{else}}off{{end}}</span></div>
+        <p class="hint">Per-client window on intake writes. Env-only (RATE_LIMIT, DEDUP_WINDOW).</p>
       </div>
     </div>
   </fieldset>
@@ -49,6 +101,27 @@
         <label for="f-limit">Ticket list limit</label>
         <input id="f-limit" type="number" name="limit" value="{{.Settings.TicketListLimit}}" min="1" max="500">
         <p class="hint">How many tickets the dashboard shows.</p>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset class="form-section">
+    <legend>Access</legend>
+    <div class="form-grid">
+      <div class="field">
+        <span class="field-label">Staff role</span>
+        <div class="endpoint"><span class="mono">{{if .Env.StaffRole}}{{.Env.StaffRole}}{{else}}any authenticated user{{end}}</span></div>
+        <p class="hint">Zitadel role required to obtain a session. Env-only (STAFF_ROLE).</p>
+      </div>
+      <div class="field">
+        <span class="field-label">Admin role</span>
+        <div class="endpoint"><span class="mono">{{if .Env.AdminRole}}{{.Env.AdminRole}}{{else}}no second tier{{end}}</span></div>
+        <p class="hint">Zitadel role required for this page. Env-only (ADMIN_ROLE).</p>
+      </div>
+      <div class="field span2">
+        <span class="field-label">Identity &amp; brand</span>
+        <div class="endpoint"><span class="mono">{{.Env.OIDCIssuer}}</span><span class="pill soft">{{if .Env.BrandName}}{{.Env.BrandName}}{{else}}Support{{end}}</span></div>
+        <p class="hint">SSO issuer and branding are env-only (OIDC_ISSUER, BRAND_*).</p>
       </div>
     </div>
   </fieldset>

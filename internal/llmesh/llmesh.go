@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,16 +35,83 @@ type Client struct {
 	key   string // team key, scoped by RBAC allow policy (env only)
 	model string // triage model allowed by the RBAC policy
 	http  *http.Client
+
+	// Behaviour knobs (runtime-configurable from /admin, persisted). Guarded
+	// by mu because onTicket (triage goroutine) and the UI draft handler call
+	// concurrently. model is guarded by the same lock: the admin page can
+	// change it at runtime, and triage must not race on the old value.
+	mu          sync.RWMutex
+	temperature float64
+	maxTokens   int
+	configured  bool
 }
+
+// Default behaviour knobs. Used when Configure has not been called (or the
+// persisted value is zero/out of range).
+const (
+	DefaultTemperature = 0.2
+	DefaultMaxTokens   = 300
+)
 
 // New builds the client. key is the team key (never logged).
 func New(url, key, model string) *Client {
 	return &Client{
-		url:   url,
-		key:   key,
-		model: model,
-		http:  &http.Client{Timeout: 30 * time.Second},
+		url:         url,
+		key:         key,
+		model:       model,
+		http:        &http.Client{Timeout: 30 * time.Second},
+		temperature: DefaultTemperature,
+		maxTokens:   DefaultMaxTokens,
 	}
+}
+
+// SetModel swaps the model used for triage and drafting (admin settings page).
+// Empty is ignored: an empty model would make every call fail, so the caller
+// keeps the env-configured model in that case. Safe to call concurrently with
+// Triage/DraftReply.
+func (c *Client) SetModel(model string) {
+	if model == "" {
+		return
+	}
+	c.mu.Lock()
+	c.model = model
+	c.mu.Unlock()
+}
+
+// modelName returns the current model under the lock.
+func (c *Client) modelName() string {
+	c.mu.RLock()
+	m := c.model
+	c.mu.RUnlock()
+	return m
+}
+
+// Configure sets the runtime behaviour knobs (temperature, max_tokens). Values
+// outside the sane range fall back to the defaults rather than being sent to
+// the gateway. Safe to call concurrently with Triage/DraftReply.
+func (c *Client) Configure(temperature float64, maxTokens int) {
+	if temperature < 0 || temperature > 2 {
+		temperature = DefaultTemperature
+	}
+	if maxTokens < 1 || maxTokens > 4096 {
+		maxTokens = DefaultMaxTokens
+	}
+	c.mu.Lock()
+	c.temperature = temperature
+	c.maxTokens = maxTokens
+	c.configured = true
+	c.mu.Unlock()
+}
+
+// knobs returns the current behaviour knobs (defaults if unset).
+func (c *Client) knobs() (float64, int) {
+	c.mu.RLock()
+	t, m, ok := c.temperature, c.maxTokens, c.configured
+	c.mu.RUnlock()
+	if !ok {
+		return DefaultTemperature, DefaultMaxTokens
+	}
+	return t, m
 }
 
 // Triage classifies a ticket. It sends only ticket-derived fields (title,
@@ -51,7 +119,8 @@ func New(url, key, model string) *Client {
 // error it returns a zero Suggestion and an error so the caller degrades
 // gracefully (never blocks ticket creation).
 func (c *Client) Triage(ctx context.Context, title, detail, priority, typ string) (Suggestion, error) {
-	if c.model == "" {
+	model := c.modelName()
+	if model == "" {
 		return Suggestion{}, fmt.Errorf("llmesh: no model configured")
 	}
 	// Stable system prompt — emits structured JSON (S-2 contract).
@@ -60,15 +129,19 @@ and reply with STRICT JSON only, no prose:
 {"priority":"low|normal|high|urgent","type":"support|bug|request|escalation","suggested_action":"<one short action>"}`
 
 	body := map[string]any{
-		"model": c.model,
+		"model": model,
 		"messages": []map[string]string{
 			{"role": "system", "content": sys},
 			{"role": "user", "content": fmt.Sprintf("title: %s\ndetail: %s\npriority: %s\ntype: %s", title, detail, priority, typ)},
 		},
-		"temperature": 0.2,
-		"max_tokens":  200,
 	}
-	buf, _ := json.Marshal(body)
+	temperature, maxTokens := c.knobs()
+	body["temperature"] = temperature
+	body["max_tokens"] = maxTokens
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return Suggestion{}, fmt.Errorf("llmesh encode: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/v1/chat/completions", bytes.NewReader(buf))
 	if err != nil {
 		return Suggestion{}, fmt.Errorf("llmesh request: %w", err)
@@ -131,7 +204,8 @@ type Action struct {
 // On any error it returns a zero Action and an error; the UI shows the error
 // and never writes.
 func (c *Client) DraftReply(ctx context.Context, t TicketFields) (Action, error) {
-	if c.model == "" {
+	model := c.modelName()
+	if model == "" {
 		return Action{}, fmt.Errorf("llmesh: no model configured")
 	}
 	const sys = `You are a support-ticket triage assistant. For the given ticket,
@@ -140,17 +214,21 @@ Reply with STRICT JSON only, no prose:
 {"suggested_reply":"<one short reply>","suggested_step":"<one short next step>","priority":"low|normal|high|urgent","status":"open|assigned|closed"}`
 
 	body := map[string]any{
-		"model": c.model,
+		"model": model,
 		"messages": []map[string]string{
 			{"role": "system", "content": sys},
 			{"role": "user", "content": fmt.Sprintf(
 				"title: %s\ndetail: %s\npriority: %s\ntype: %s\nstatus: %s",
 				t.Title, t.Detail, t.Priority, t.Type, t.Status)},
 		},
-		"temperature": 0.3,
-		"max_tokens":  300,
 	}
-	buf, _ := json.Marshal(body)
+	temperature, maxTokens := c.knobs()
+	body["temperature"] = temperature
+	body["max_tokens"] = maxTokens
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return Action{}, fmt.Errorf("llmesh draft encode: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/v1/chat/completions", bytes.NewReader(buf))
 	if err != nil {
 		return Action{}, fmt.Errorf("llmesh draft request: %w", err)

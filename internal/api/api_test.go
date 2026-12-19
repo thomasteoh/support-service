@@ -340,3 +340,107 @@ func TestHandleListHonorsLimit(t *testing.T) {
 		t.Fatalf("list: want 200, got %d", w.Code)
 	}
 }
+
+// fakeOverrides simulates the persisted admin channel override.
+type fakeOverrides struct {
+	bridge  *bool
+	webhook *bool
+}
+
+func (f *fakeOverrides) ChannelOverride(name string) *bool {
+	switch name {
+	case "bridge":
+		return f.bridge
+	case "webhook":
+		return f.webhook
+	}
+	return nil
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// TestAdminOverrideTogglesBridge verifies the admin override wins over the env
+// default per request: env on + override off -> 503; env off + override on ->
+// the route works (no restart, no re-registered route).
+func TestAdminOverrideTogglesBridge(t *testing.T) {
+	payload := `{"title":"hi","name":"a"}`
+
+	// env on, override off -> 503, no insert.
+	fs := &fakeStore{}
+	cfg := &config.Config{BridgeEnabled: true, CreateAPIKey: "secret-key"}
+	s := New(":0", cfg, fs, nil, log.New(io.Discard, "", 0), &fakeOverrides{bridge: boolPtr(false)})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket/public/create", bytes.NewBufferString(payload))
+	req.Header.Set("X-API-Key", "secret-key")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("override off: want 503, got %d", w.Code)
+	}
+	if len(fs.created) != 0 {
+		t.Fatalf("override off: store untouched, got %d", len(fs.created))
+	}
+
+	// env off, override on -> 200, one insert.
+	fs2 := &fakeStore{}
+	cfg2 := &config.Config{BridgeEnabled: false, CreateAPIKey: "secret-key"}
+	s2 := New(":0", cfg2, fs2, nil, log.New(io.Discard, "", 0), &fakeOverrides{bridge: boolPtr(true)})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ticket/public/create", bytes.NewBufferString(payload))
+	req.Header.Set("X-API-Key", "secret-key")
+	w = httptest.NewRecorder()
+	s2.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("override on: want 200, got %d (%s)", w.Code, w.Body.String())
+	}
+	if len(fs2.created) != 1 {
+		t.Fatalf("override on: want 1 insert, got %d", len(fs2.created))
+	}
+}
+
+// TestAdminOverrideTogglesWebhook verifies the same for the webhook channel:
+// env off + override on -> 200; env on + override off -> 404 (route-absent
+// semantics preserved).
+func TestAdminOverrideTogglesWebhook(t *testing.T) {
+	payload := `{"title":"hi","name":"a"}`
+
+	fs := &fakeStore{}
+	cfg := &config.Config{WebhookEnabled: false, WebhookKey: "wh-secret"}
+	s := New(":0", cfg, fs, nil, log.New(io.Discard, "", 0), &fakeOverrides{webhook: boolPtr(true)})
+	req := httptest.NewRequest(http.MethodPost, "/webhook/ticket", bytes.NewBufferString(payload))
+	req.Header.Set("X-API-Key", "wh-secret")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("override on: want 200, got %d (%s)", w.Code, w.Body.String())
+	}
+	if len(fs.created) != 1 {
+		t.Fatalf("override on: want 1 insert, got %d", len(fs.created))
+	}
+
+	fs2 := &fakeStore{}
+	cfg2 := &config.Config{WebhookEnabled: true, WebhookKey: "wh-secret"}
+	s2 := New(":0", cfg2, fs2, nil, log.New(io.Discard, "", 0), &fakeOverrides{webhook: boolPtr(false)})
+	req = httptest.NewRequest(http.MethodPost, "/webhook/ticket", bytes.NewBufferString(payload))
+	req.Header.Set("X-API-Key", "wh-secret")
+	w = httptest.NewRecorder()
+	s2.router.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("override off: want 404, got %d", w.Code)
+	}
+	if len(fs2.created) != 0 {
+		t.Fatalf("override off: store untouched, got %d", len(fs2.created))
+	}
+}
+
+// TestNilOverrideFollowsEnv verifies a nil override keeps the env behaviour.
+func TestNilOverrideFollowsEnv(t *testing.T) {
+	fs := &fakeStore{}
+	cfg := &config.Config{BridgeEnabled: true, CreateAPIKey: "secret-key"}
+	s := New(":0", cfg, fs, nil, log.New(io.Discard, "", 0), &fakeOverrides{})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket/public/create", bytes.NewBufferString(`{"title":"hi","name":"a"}`))
+	req.Header.Set("X-API-Key", "secret-key")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("nil override: want 200, got %d", w.Code)
+	}
+}

@@ -14,14 +14,18 @@ See the PRD: `../docs/projects/infrastructure/support-service-prd.md`.
   (`X-API-Key`, `CREATE_API_KEY`); only `/health` and `/healthz` are open
   (bridge readiness probe + container healthcheck). The bridge calls
   `POST /api/v1/ticket/public/create`; it returns `{id, success:true}` — the
-  exact Peppermint contract (C-2). The bridge create route registers only when
-  `BRIDGE_ENABLED` is on (fail closed).
+  exact Peppermint contract (C-2). The route is always registered but gated per
+  request: when the channel is off it answers **503** and the handler never
+  runs (fail closed). The env default is `BRIDGE_ENABLED`; an admin override
+  from `/admin` wins without a restart.
 - **Generic webhook intake** (`POST /webhook/ticket`): a separate channel gated
   by its own shared secret (`X-API-Key`, `WEBHOOK_KEY`). It accepts the same
-  ticket payload and returns `{id, success:true}`. The route registers only
-  when `WEBHOOK_ENABLED` is on. Slack/Teams-style systems POST here; email
-  rides the event-triage SMTP → bridge path. `EMAIL_ENABLED`, `SLACK_ENABLED`
-  and `TEAMS_ENABLED` are independent channel toggles (default off).
+  ticket payload and returns `{id, success:true}`. Gated per request like the
+  bridge channel: off ⇒ **404** (route-absent semantics), env default
+  `WEBHOOK_ENABLED`, admin override wins live. Slack/Teams-style systems POST
+  here; email rides the event-triage SMTP → bridge path. There are no separate
+  email/Slack/Teams handlers in this service — `EMAIL_ENABLED`, `SLACK_ENABLED`
+  and `TEAMS_ENABLED` are parsed for compatibility and gate nothing.
 - **Staff UI** (`:3000`, Caddy-fronted, Zitadel OIDC) — list, view, assign,
   comment, close tickets, **and create a new ticket** (`/tickets/new`).
 - **Dedicated Postgres** (`support-postgres`) — no reuse of Peppermint's DB.
@@ -31,12 +35,27 @@ See the PRD: `../docs/projects/infrastructure/support-service-prd.md`.
   (`POST /tickets/{id}/ai/draft`) — **staff approves before any write**
   (`POST /tickets/{id}/ai/apply`); the draft route never mutates. Missing AI
   config disables AI (not the service).
-- **Admin settings** (`/admin`, staff) — maintain runtime non-secret
-  settings: **AI model** (`AI_MODEL` env default), **AI enabled** toggle
-  (`AI_ENABLED` env default), and **ticket list limit** (`TICKET_LIST_LIMIT`
-  env default). The non-secret AI endpoint (`AI_URL`) is shown (the key never
-  is). Persisted in the `settings` table; env vars are the fallback when the
-  row is absent. Secrets are never exposed here.
+- **Admin settings** (`/admin`, **administrator-only**) — maintain runtime
+  non-secret settings:
+  - **AI assist**: enabled toggle (`AI_ENABLED` env default), model
+    (`AI_MODEL` env default), non-secret endpoint (`AI_URL` shown; the key
+    never is).
+  - **AI behaviour**: temperature (0–2, default `0.2`, `AI_TEMPERATURE`) and
+    max tokens (1–4096, default `300`, `AI_MAX_TOKENS`) — applied to the next
+    triage/draft call.
+  - **Integrations**: bridge and webhook channel overrides (`env`/`on`/`off`)
+    — applied per request, no restart; plus read-only env facts (key set or
+    not, rate limit, dedup window, email/Slack/Teams routing).
+  - **Queue**: ticket list limit (`TICKET_LIST_LIMIT` env default).
+  - **Access**: read-only staff/admin role and issuer/brand facts.
+  Persisted in the `settings` table (row id=1); env vars are the fallback when
+  the row is absent. Secrets are never exposed here.
+- **Role gate** — two tiers, both env-driven: `STAFF_ROLE` (default `support`)
+  must be present in the Zitadel roles for a session to be issued (403
+  otherwise); `ADMIN_ROLE` (default `admin`) gates `/admin` and
+  `/admin/settings` per request via `Authenticator.AdminAllowed` (403
+  `"forbidden: administrator role required"`). Setting `ADMIN_ROLE` empty
+  disables the second tier. The Settings nav link is hidden for non-admins.
 
 ## Build & test
 
@@ -94,14 +113,20 @@ Dockerfile               multi-stage Go → scratch (uid 10001)
   targets (comments/AI draft), touch targets ≥ 44px, labelled form fields,
   `aria-pressed` queue filters, and AI triage rendered as labeled fields (not
   raw JSON).
-- Runs as uid 10001 (non-root), `userns_mode keep-id`.
+- Runs as uid 10001 (non-root) via the image `USER`; no `userns_mode` is set
+  on either container (rootless Podman maps it). Do **not** add `keep-id` to
+  `support-postgres` — it breaks initdb.
 - **Session-store eviction**: the OIDC in-memory session map is swept every
   10 min (and lazily on access) so expired sessions are reclaimed — bounds
   memory for long-lived deployments where staff never log out.
 - **Grants search is config-driven**: the Zitadel mgmt-API Host + project ID
   are env vars (`MGMT_PROJECT_HOST`/`MGMT_PROJECT_ID`), never hardcoded — the
-  repo is public-safe. A dedicated 10s-timeout client is used (no
+  repo is public-safe. The project-scoped role claim is built from
+  `MGMT_PROJECT_ID` too. A dedicated 10s-timeout client is used (no
   `http.DefaultClient`).
+- **Avatars are inline SVG** — initials when the name/email yields letters, a
+  generic head-and-shoulders silhouette otherwise (never a `?` glyph). No
+  external image request; CSP stays `'self'`.
 - **Intake rate limiting**: `RATE_LIMIT` (per `DEDUP_WINDOW`, default off/0)
   throttles the public bridge-create + webhook routes by client IP (429 on
   overflow). Disabled when unset so it never blocks legitimate traffic.

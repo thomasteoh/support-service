@@ -38,7 +38,7 @@ type TicketStore interface {
 	SetStatus(ctx context.Context, id int64, status string) error
 	AddComment(ctx context.Context, ticketID int64, body, author string) (int64, error)
 	ListComments(ctx context.Context, ticketID int64) ([]store.Comment, error)
-	GetSettings(ctx context.Context) (store.Settings, error)
+	GetSettings(ctx context.Context) (store.Settings, bool, error)
 }
 
 // Actioner drafts a staff-facing AI suggestion for a ticket. It is advisory
@@ -48,13 +48,35 @@ type Actioner interface {
 	DraftReply(ctx context.Context, t llmesh.TicketFields) (llmesh.Action, error)
 }
 
+// EnvState is the read-only, env-level operational state shown on the
+// settings page. Secrets are never shown — only whether a channel key is set.
+type EnvState struct {
+	BridgeEnv     bool
+	WebhookEnv    bool
+	BridgeKeySet  bool
+	WebhookKeySet bool
+	// Email rides the event-triage SMTP -> bridge path; Slack/Teams POST the
+	// webhook channel. They are not separate handlers in this service.
+	EmailViaBridge bool
+	RateLimit      int
+	DedupWindow    string
+	OIDCIssuer     string
+	StaffRole      string
+	AdminRole      string
+	BrandName      string
+}
+
 // SettingsProvider is the runtime settings surface the UI reads/writes. The
 // admin routes use it to load and persist non-secret operational settings
-// (AI model/toggle, ticket list limit). Secrets are never exposed here.
+// (AI toggle/model/behaviour, ticket list limit, channel overrides). Secrets
+// are never exposed here.
 type SettingsProvider interface {
 	AIEnabled() bool
 	Model() string
+	Temperature() float64
+	MaxTokens() int
 	ListLimit() int
+	Env() EnvState
 	Persist(ctx context.Context, s store.Settings) error
 }
 
@@ -105,8 +127,9 @@ func New(addr string, st TicketStore, auth *oidc.Authenticator, logger *log.Logg
 	// per-status counts for the queue summary. Both tolerate missing/empty
 	// data (templates are also executed standalone in tests).
 	tmpl, err := template.New("support").Funcs(template.FuncMap{
-		"initials":    initials,
-		"countStatus": countStatus,
+		"initials":       initials,
+		"avatarInitials": avatarInitials,
+		"countStatus":    countStatus,
 	}).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -241,6 +264,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		"Tickets": list,
 		"Session": s.auth.CurrentSession(r),
 		"CSRF":    s.csrfToken(r),
+		"Nav":     "tickets",
+		"IsAdmin": s.auth.AdminAllowed(s.auth.CurrentSession(r)),
 	})
 }
 
@@ -267,6 +292,8 @@ func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 		"Comments": comments,
 		"Session":  s.auth.CurrentSession(r),
 		"CSRF":     s.csrfToken(r),
+		"Nav":      "tickets",
+		"IsAdmin":  s.auth.AdminAllowed(s.auth.CurrentSession(r)),
 		"Triage":   parseTriage(t.AISuggestion),
 	})
 }
@@ -286,6 +313,8 @@ func (s *Server) handleNewTicketForm(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "new-ticket", map[string]any{
 		"Session": s.auth.CurrentSession(r),
 		"CSRF":    s.csrfToken(r),
+		"Nav":     "tickets",
+		"IsAdmin": s.auth.AdminAllowed(s.auth.CurrentSession(r)),
 	})
 }
 
@@ -439,11 +468,12 @@ func (s *Server) handleFont(w http.ResponseWriter, r *http.Request) {
 
 // initials derives up to two avatar initials from a display name or email.
 // Presentation only; tolerates empty input and non-ASCII by falling back to
-// the first rune of each word.
+// the first rune of each word. Returns "" when no initials can be derived —
+// the templates then render the generic silhouette rather than a "?" glyph.
 func initials(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return "?"
+		return ""
 	}
 	// Email: use the part before '@' and split on '.', '-' or '_'.
 	if i := strings.IndexByte(s, '@'); i > 0 {
@@ -464,10 +494,17 @@ func initials(s string) string {
 			break
 		}
 	}
-	if len(out) == 0 {
-		return "?"
-	}
 	return string(out)
+}
+
+// avatarInitials picks the display source for the header avatar: the name
+// when present, else the email. Returns "" when neither yields initials (the
+// template renders the generic silhouette).
+func avatarInitials(name, email string) string {
+	if in := initials(name); in != "" {
+		return in
+	}
+	return initials(email)
 }
 
 // countStatus counts tickets in one status, tolerating a nil or empty slice.
@@ -688,41 +725,98 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "status", map[string]any{"Ticket": &store.Ticket{ID: id, Status: status}})
 }
 
-// handleAdmin shows the staff settings admin page. It loads the runtime
-// settings (or falls back to defaults) and renders them for editing. Secrets
-// are never shown — only non-secret operational values.
+// handleAdmin shows the settings page. Only administrators may use it: when
+// ADMIN_ROLE is configured the session must hold that Zitadel role (resolved
+// from the authoritative grants at login), otherwise 403. Secrets are never
+// shown — only non-secret operational values and channel key presence.
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+	sess := s.auth.CurrentSession(r)
+	if !s.auth.AdminAllowed(sess) {
+		s.render(w, "error", map[string]any{"Error": "forbidden: administrator role required", "Session": sess, "Nav": "tickets", "IsAdmin": false})
+		return
+	}
 	if s.settings == nil {
-		s.render(w, "error", map[string]any{"Error": "settings not configured"})
+		s.render(w, "error", map[string]any{"Error": "settings not configured", "Session": sess, "Nav": "tickets", "IsAdmin": true})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	st, err := s.store.GetSettings(ctx)
+	st, ok, err := s.store.GetSettings(ctx)
 	if err != nil {
 		s.logger.Printf("admin settings: %v", err)
-		st = store.Settings{}
+		st, ok = store.Settings{}, false
 	}
-	// Fall back to the runtime defaults for display when the row is absent.
-	if st.Model == "" {
-		st.Model = s.settings.Model()
+	// No persisted row: display the effective env defaults. When a row exists
+	// the persisted values are shown as-is (no masking).
+	if !ok {
+		st = store.Settings{
+			AIEnabled:       s.settings.AIEnabled(),
+			Model:           s.settings.Model(),
+			Temperature:     s.settings.Temperature(),
+			MaxTokens:       s.settings.MaxTokens(),
+			TicketListLimit: s.settings.ListLimit(),
+		}
+	} else {
+		if st.Model == "" {
+			st.Model = s.settings.Model()
+		}
+		if st.TicketListLimit <= 0 {
+			st.TicketListLimit = s.settings.ListLimit()
+		}
 	}
-	if st.TicketListLimit <= 0 {
-		st.TicketListLimit = s.settings.ListLimit()
-	}
-	s.render(w, "admin", map[string]any{
-		"Settings": st,
-		"AIURL":    s.aiURL, // non-secret endpoint; key never shown
-		"Session":  s.auth.CurrentSession(r),
-		"CSRF":     s.csrfToken(r),
-	})
+	s.render(w, "admin", s.adminData(r, st, ok, "", ""))
 }
 
-// handleAdminSettings persists the runtime settings (POST). Only non-secret
-// operational values are accepted: AI enabled, AI model, ticket list limit.
-// The model is validated as a non-empty identifier; the list limit must be a
-// positive integer. On any failure it renders the admin page with an error.
+// adminData builds the template payload for the settings page.
+func (s *Server) adminData(r *http.Request, st store.Settings, persisted bool, okMsg, errMsg string) map[string]any {
+	// Channel mode for the select: env / on / off, from the persisted
+	// override (nil = follow env).
+	bridgeMode := "env"
+	if st.BridgeEnabled != nil {
+		if *st.BridgeEnabled {
+			bridgeMode = "on"
+		} else {
+			bridgeMode = "off"
+		}
+	}
+	webhookMode := "env"
+	if st.WebhookEnabled != nil {
+		if *st.WebhookEnabled {
+			webhookMode = "on"
+		} else {
+			webhookMode = "off"
+		}
+	}
+	env := EnvState{}
+	if s.settings != nil {
+		env = s.settings.Env()
+	}
+	return map[string]any{
+		"Settings":     st,
+		"AIURL":        s.aiURL, // non-secret endpoint; key never shown
+		"Env":          env,
+		"BridgeMode":   bridgeMode,
+		"WebhookMode":  webhookMode,
+		"Persisted":    persisted,
+		"Session":      s.auth.CurrentSession(r),
+		"CSRF":         s.csrfToken(r),
+		"Nav":          "admin",
+		"IsAdmin":      true,
+		"OK":           okMsg,
+		"Error":        errMsg,
+	}
+}
+
+// handleAdminSettings persists the runtime settings (POST). Administrator-only
+// (same gate as handleAdmin). Only non-secret operational values are accepted:
+// AI toggle, model, sampling temperature, max tokens, ticket list limit and
+// the bridge/webhook channel overrides. On any failure it renders the settings
+// page with an error and the submitted values preserved.
 func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.auth.AdminAllowed(s.auth.CurrentSession(r)) {
+		s.render(w, "error", map[string]any{"Error": "forbidden: administrator role required"})
+		return
+	}
 	if s.settings == nil {
 		s.render(w, "error", map[string]any{"Error": "settings not configured"})
 		return
@@ -737,8 +831,36 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		s.renderAdminErr(w, r, "limit must be a positive number")
 		return
 	}
+	// AI behaviour knobs: absent fields fall back to the current effective
+	// values (so an older form / test that omits them keeps working).
+	temp := s.settings.Temperature()
+	if v := strings.TrimSpace(r.FormValue("temperature")); v != "" {
+		f, ferr := strconv.ParseFloat(v, 64)
+		if ferr != nil || f < 0 || f > 2 {
+			s.renderAdminErr(w, r, "temperature must be between 0 and 2")
+			return
+		}
+		temp = f
+	}
+	maxTokens := s.settings.MaxTokens()
+	if v := strings.TrimSpace(r.FormValue("max_tokens")); v != "" {
+		n, nerr := strconv.Atoi(v)
+		if nerr != nil || n < 1 || n > 4096 {
+			s.renderAdminErr(w, r, "max tokens must be between 1 and 4096")
+			return
+		}
+		maxTokens = n
+	}
 	enabled := r.FormValue("ai_enabled") == "on"
-	st := store.Settings{AIEnabled: enabled, Model: model, TicketListLimit: limit}
+	st := store.Settings{
+		AIEnabled:       enabled,
+		Model:           model,
+		Temperature:     temp,
+		MaxTokens:       maxTokens,
+		TicketListLimit: limit,
+		BridgeEnabled:   channelOverride(r.FormValue("bridge_mode")),
+		WebhookEnabled:  channelOverride(r.FormValue("webhook_mode")),
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	if err := s.settings.Persist(ctx, st); err != nil {
@@ -749,30 +871,48 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	s.renderAdminOK(w, r, st)
 }
 
-// renderAdminErr re-renders the admin page with the given error and the
-// submitted values preserved (so staff can fix without re-entering).
-func (s *Server) renderAdminErr(w http.ResponseWriter, r *http.Request, msg string) {
-	s.render(w, "admin", map[string]any{
-		"Settings": store.Settings{
-			AIEnabled:       r.FormValue("ai_enabled") == "on",
-			Model:           r.FormValue("model"),
-			TicketListLimit: atoiSafe(r.FormValue("limit")),
-		},
-		"Error":   msg,
-		"Session": s.auth.CurrentSession(r),
-		"CSRF":    s.csrfToken(r),
-	})
+// channelOverride maps the settings-page select to the persisted override:
+// "on" -> true, "off" -> false, anything else ("env") -> nil (follow env).
+func channelOverride(mode string) *bool {
+	switch mode {
+	case "on":
+		v := true
+		return &v
+	case "off":
+		v := false
+		return &v
+	}
+	return nil
 }
 
-// renderAdminOK re-renders the admin page with a success message and the
+// renderAdminErr re-renders the settings page with the given error and the
+// submitted values preserved (so staff can fix without re-entering).
+func (s *Server) renderAdminErr(w http.ResponseWriter, r *http.Request, msg string) {
+	st := store.Settings{
+		AIEnabled:       r.FormValue("ai_enabled") == "on",
+		Model:           r.FormValue("model"),
+		Temperature:     floatSafe(r.FormValue("temperature"), 0.2),
+		MaxTokens:       atoiSafe(r.FormValue("max_tokens")),
+		TicketListLimit: atoiSafe(r.FormValue("limit")),
+		BridgeEnabled:   channelOverride(r.FormValue("bridge_mode")),
+		WebhookEnabled:  channelOverride(r.FormValue("webhook_mode")),
+	}
+	s.render(w, "admin", s.adminData(r, st, false, "", msg))
+}
+
+// renderAdminOK re-renders the settings page with a success message and the
 // freshly persisted settings.
 func (s *Server) renderAdminOK(w http.ResponseWriter, r *http.Request, st store.Settings) {
-	s.render(w, "admin", map[string]any{
-		"Settings": st,
-		"OK":       "settings saved",
-		"Session":  s.auth.CurrentSession(r),
-		"CSRF":     s.csrfToken(r),
-	})
+	s.render(w, "admin", s.adminData(r, st, true, "settings saved", ""))
+}
+
+// floatSafe parses a float, returning def on failure (never panics).
+func floatSafe(s string, def float64) float64 {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 
 // atoiSafe parses an int, returning 0 on failure (never panics).

@@ -21,8 +21,9 @@ type fakeStore struct {
 	tickets    []store.Ticket
 	comments   []store.Comment
 	commentErr error
-	lastStatus string
-	settings   store.Settings
+	lastStatus  string
+	settings    store.Settings
+	hasSettings bool // simulates a persisted settings row
 }
 
 func (f *fakeStore) GetTicket(ctx context.Context, id int64) (*store.Ticket, error) {
@@ -52,8 +53,8 @@ func (f *fakeStore) AddComment(ctx context.Context, ticketID int64, body, author
 func (f *fakeStore) ListComments(ctx context.Context, ticketID int64) ([]store.Comment, error) {
 	return f.comments, nil
 }
-func (f *fakeStore) GetSettings(ctx context.Context) (store.Settings, error) {
-	return f.settings, nil
+func (f *fakeStore) GetSettings(ctx context.Context) (store.Settings, bool, error) {
+	return f.settings, f.hasSettings, nil
 }
 
 // newTestUI builds a UI server. enabled=true configures OIDC (provider
@@ -384,43 +385,172 @@ func TestAIApplyWriteErrorSurfaced(t *testing.T) {
 	}
 }
 
-// TestAdminTemplateParses verifies the admin template executes (with layout).
+// TestAdminTemplateParses verifies the settings page renders through the
+// real handler (layout + every section: AI assist, AI behaviour, Integrations,
+// Queue, Access). The test auth has no AdminRole configured, so the gate is
+// inert and the handler is exercised end to end.
 func TestAdminTemplateParses(t *testing.T) {
 	srv, err := newTestUI(&fakeStore{}, true)
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
+	srv.settings = &fakeSettings{}
 	w := httptest.NewRecorder()
-	if err := srv.tmpl.ExecuteTemplate(w, "admin", map[string]any{
-		"Settings": store.Settings{AIEnabled: true, Model: "triage-fast", TicketListLimit: 50},
-		"Session":  nil,
-	}); err != nil {
-		t.Fatalf("render admin: %v", err)
+	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	srv.handleAdmin(w, req)
+	body := w.Body.String()
+	for _, want := range []string{"triage-fast", "AI behaviour", "Integrations", "Queue", "Access", "bridge_mode", "webhook_mode"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin page missing %q: %s", want, body)
+		}
 	}
-	if !strings.Contains(w.Body.String(), "triage-fast") {
-		t.Fatalf("missing model: %s", w.Body.String())
+	if strings.Contains(body, "API_KEY") || strings.Contains(body, "secret-key") {
+		t.Fatalf("admin page leaked a key name/value: %s", body)
+	}
+}
+
+// TestAdminForbidsNonAdmin verifies the second tier: when ADMIN_ROLE is set,
+// a session without the admin flag is refused the settings page.
+func TestAdminForbidsNonAdmin(t *testing.T) {
+	auth, _ := oidc.New(oidc.Config{
+		Issuer:        "https://auth.harmonicr.com",
+		ClientID:      "x",
+		ClientSecret:  "s",
+		RedirectURL:   "https://support.harmonicr.com/callback",
+		SessionSecret: "secret",
+		StaffRole:     "support",
+		AdminRole:     "admin",
+	}, log.New(io.Discard, "", 0))
+	srv, err := New(":0", &fakeStore{}, auth, log.New(io.Discard, "", 0), nil, &fakeSettings{}, Brand{Name: "harmonicr Support"}, "")
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	srv.handleAdmin(w, req)
+	if !strings.Contains(w.Body.String(), "forbidden: administrator role required") {
+		t.Fatalf("missing forbidden message: %s", w.Body.String())
+	}
+	// POST is refused the same way (no session -> not an admin).
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/admin/settings", nil)
+	srv.handleAdminSettings(w, req)
+	if !strings.Contains(w.Body.String(), "forbidden: administrator role required") {
+		t.Fatalf("POST missing forbidden message: %s", w.Body.String())
+	}
+}
+
+// TestAdminAllowed covers the Authenticator gate: no AdminRole configured means
+// no second tier; with AdminRole set, only sessions flagged Admin pass.
+func TestAdminAllowed(t *testing.T) {
+	noTier, err := oidc.New(oidc.Config{SessionSecret: "s", RedirectURL: "https://support.harmonicr.com/callback"}, nil)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if !noTier.AdminAllowed(nil) {
+		t.Fatal("no ADMIN_ROLE: any staff session should be allowed")
+	}
+	gated, err := oidc.New(oidc.Config{SessionSecret: "s", RedirectURL: "https://support.harmonicr.com/callback", AdminRole: "admin"}, nil)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if gated.AdminAllowed(nil) {
+		t.Fatal("ADMIN_ROLE set: a nil session must not be allowed")
+	}
+	if gated.AdminAllowed(&oidc.Session{Admin: false}) {
+		t.Fatal("ADMIN_ROLE set: non-admin session must not be allowed")
+	}
+	if !gated.AdminAllowed(&oidc.Session{Admin: true}) {
+		t.Fatal("ADMIN_ROLE set: admin session must be allowed")
 	}
 }
 
 // TestAdminSettingsPersist verifies the admin POST persists the settings via
 // the SettingsProvider and re-renders with a success message.
 func TestAdminSettingsPersist(t *testing.T) {
-	fs := &fakeStore{settings: store.Settings{AIEnabled: true, Model: "triage-fast", TicketListLimit: 50}}
+	fs := &fakeStore{settings: store.Settings{AIEnabled: true, Model: "triage-fast", TicketListLimit: 50}, hasSettings: true}
 	srv, err := newTestUI(fs, true)
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
-	srv.settings = &fakeSettings{}
+	fset := &fakeSettings{}
+	srv.settings = fset
 	req := httptest.NewRequest(http.MethodPost, "/admin/settings", nil)
 	req.Form = url.Values{
-		"ai_enabled": {"on"},
-		"model":      {"triage-fast"},
-		"limit":      {"25"},
+		"ai_enabled":   {"on"},
+		"model":        {"triage-fast"},
+		"limit":        {"25"},
+		"temperature":  {"0.4"},
+		"max_tokens":   {"512"},
+		"bridge_mode":  {"off"},
+		"webhook_mode": {"on"},
 	}
 	w := httptest.NewRecorder()
 	srv.handleAdminSettings(w, req)
 	if !strings.Contains(w.Body.String(), "settings saved") {
 		t.Fatalf("missing success: %s", w.Body.String())
+	}
+	got := fset.persisted
+	if !got.AIEnabled || got.Model != "triage-fast" || got.TicketListLimit != 25 {
+		t.Fatalf("bad persisted core settings: %+v", got)
+	}
+	if got.Temperature != 0.4 || got.MaxTokens != 512 {
+		t.Fatalf("AI behaviour not persisted: %+v", got)
+	}
+	if got.BridgeEnabled == nil || *got.BridgeEnabled != false {
+		t.Fatalf("bridge override not persisted: %+v", got)
+	}
+	if got.WebhookEnabled == nil || *got.WebhookEnabled != true {
+		t.Fatalf("webhook override not persisted: %+v", got)
+	}
+}
+
+// TestAdminSettingsChannelFollowEnv verifies "env" clears the override (nil),
+// so the channel follows BRIDGE_ENABLED/WEBHOOK_ENABLED again.
+func TestAdminSettingsChannelFollowEnv(t *testing.T) {
+	fs := &fakeStore{hasSettings: true}
+	srv, err := newTestUI(fs, true)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	fset := &fakeSettings{}
+	srv.settings = fset
+	req := httptest.NewRequest(http.MethodPost, "/admin/settings", nil)
+	req.Form = url.Values{
+		"model":        {"triage-fast"},
+		"limit":        {"50"},
+		"bridge_mode":  {"env"},
+		"webhook_mode": {"env"},
+	}
+	w := httptest.NewRecorder()
+	srv.handleAdminSettings(w, req)
+	if fset.persisted.BridgeEnabled != nil || fset.persisted.WebhookEnabled != nil {
+		t.Fatalf("env should clear the override: %+v", fset.persisted)
+	}
+}
+
+// TestAdminSettingsRejectsBadKnobs verifies the AI behaviour bounds.
+func TestAdminSettingsRejectsBadKnobs(t *testing.T) {
+	cases := []struct{ field, value, want string }{
+		{"temperature", "3", "temperature must be between 0 and 2"},
+		{"temperature", "-1", "temperature must be between 0 and 2"},
+		{"max_tokens", "0", "max tokens must be between 1 and 4096"},
+		{"max_tokens", "99999", "max tokens must be between 1 and 4096"},
+	}
+	for _, c := range cases {
+		fs := &fakeStore{}
+		srv, err := newTestUI(fs, true)
+		if err != nil {
+			t.Fatalf("new: %v", err)
+		}
+		srv.settings = &fakeSettings{}
+		req := httptest.NewRequest(http.MethodPost, "/admin/settings", nil)
+		req.Form = url.Values{"model": {"triage-fast"}, "limit": {"50"}, c.field: {c.value}}
+		w := httptest.NewRecorder()
+		srv.handleAdminSettings(w, req)
+		if !strings.Contains(w.Body.String(), c.want) {
+			t.Fatalf("%s=%s: missing %q: %s", c.field, c.value, c.want, w.Body.String())
+		}
 	}
 }
 
@@ -463,9 +593,14 @@ type fakeSettings struct {
 	persisted store.Settings
 }
 
-func (f *fakeSettings) AIEnabled() bool { return true }
-func (f *fakeSettings) Model() string   { return "triage-fast" }
-func (f *fakeSettings) ListLimit() int  { return 50 }
+func (f *fakeSettings) AIEnabled() bool   { return true }
+func (f *fakeSettings) Model() string     { return "triage-fast" }
+func (f *fakeSettings) Temperature() float64 { return 0.2 }
+func (f *fakeSettings) MaxTokens() int    { return 300 }
+func (f *fakeSettings) ListLimit() int    { return 50 }
+func (f *fakeSettings) Env() EnvState {
+	return EnvState{BridgeEnv: true, BridgeKeySet: true, RateLimit: 0, DedupWindow: "1h0m0s", StaffRole: "support", AdminRole: "admin"}
+}
 func (f *fakeSettings) Persist(ctx context.Context, s store.Settings) error {
 	f.persisted = s
 	return nil
@@ -685,8 +820,10 @@ func TestInitials(t *testing.T) {
 		"Thomas Teoh":          "TT",
 		"thomas@awry.com.au":   "T",
 		"jane.doe@example.com": "JD",
-		"":                     "?",
-		"  ":                   "?",
+		"":                     "",
+		"  ":                   "",
+		"123":                  "",
+		"---":                  "",
 		"Ana":                  "A",
 		"李 明":                  "李明",
 	}

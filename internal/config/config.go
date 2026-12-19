@@ -33,12 +33,21 @@ type Config struct {
 	AIKey     string // API key (env only, never committed/logged/displayed)
 	AIModel   string // model name (empty = AI off until configured)
 	AIEnabled bool   // master AI toggle (triage + actioning)
+	// AI behaviour defaults (runtime-overridable via /admin, persisted).
+	AITemperature float64 // sampling temperature (0..2)
+	AIMaxTokens   int     // completion token cap
+
+	// Staff role gate: Zitadel role key required to obtain a session at all.
+	// Admin role gate: additional role required for the /admin settings surface
+	// (empty = no second tier; the default is "admin").
+	StaffRole string
+	AdminRole string
 
 	// Ticket intake channels (all parameterisable via env). Each channel can be
 	// toggled on/off independently; secrets are env-only. This makes the repo
 	// public-safe — no channel or secret is hardcoded.
 	BridgeEnabled  bool   // event-triage bridge POST /api/v1/ticket/public/create
-	WebhookEnabled bool   // generic webhook intake POST /api/v1/ticket/webhook
+	WebhookEnabled bool   // generic webhook intake POST /webhook/ticket
 	WebhookKey     string // shared secret for the webhook channel (env only)
 	EmailEnabled   bool   // email channel (fed via the event-triage SMTP → bridge path)
 	SlackEnabled   bool   // Slack/Teams-style webhook intake (via the webhook channel)
@@ -104,6 +113,10 @@ func Load() (*Config, error) {
 		AIKey:            os.Getenv("AI_KEY"),
 		AIModel:          getenv("AI_MODEL", ""), // empty = AI off until configured
 		AIEnabled:        boolDefault(getenv("AI_ENABLED", "false"), false),
+		AITemperature:    floatDefault(getenv("AI_TEMPERATURE", "0.2"), 0.2),
+		AIMaxTokens:      atoiDefault(getenv("AI_MAX_TOKENS", "300"), 300),
+		StaffRole:        getenv("STAFF_ROLE", "support"),
+		AdminRole:        getenv("ADMIN_ROLE", "admin"),
 		BridgeEnabled:    boolDefault(getenv("BRIDGE_ENABLED", "false"), false),
 		WebhookEnabled:   boolDefault(getenv("WEBHOOK_ENABLED", "false"), false),
 		WebhookKey:       os.Getenv("WEBHOOK_KEY"),
@@ -178,6 +191,17 @@ func atoiDefault(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+func floatDefault(s string, def float64) float64 {
+	if s == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 
 func boolDefault(s string, def bool) bool {

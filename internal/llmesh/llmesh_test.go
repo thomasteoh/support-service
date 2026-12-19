@@ -140,3 +140,83 @@ func TestTrimFence(t *testing.T) {
 		t.Fatalf("plain: got %q", got)
 	}
 }
+
+// captureLLM records the decoded request body so the behaviour knobs can be
+// asserted (the canned-response fake ignores the request).
+func captureLLM(t *testing.T, content string) (*httptest.Server, *map[string]any) {
+	t.Helper()
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &got
+}
+
+// TestTriageSendsDefaultKnobs verifies the default temperature/max_tokens ride
+// the request (0.2/300) and that the model comes from the client.
+func TestTriageSendsDefaultKnobs(t *testing.T) {
+	srv, got := captureLLM(t, `{"priority":"normal","type":"support","suggested_action":"a"}`)
+	c := New(srv.URL, "k", "triage-fast")
+	if _, err := c.Triage(context.Background(), "t", "d", "normal", "support"); err != nil {
+		t.Fatalf("triage: %v", err)
+	}
+	if v, ok := (*got)["temperature"].(float64); !ok || v != DefaultTemperature {
+		t.Fatalf("temperature = %v, want %v", (*got)["temperature"], DefaultTemperature)
+	}
+	if v, ok := (*got)["max_tokens"].(float64); !ok || int(v) != DefaultMaxTokens {
+		t.Fatalf("max_tokens = %v, want %v", (*got)["max_tokens"], DefaultMaxTokens)
+	}
+	if m, _ := (*got)["model"].(string); m != "triage-fast" {
+		t.Fatalf("model = %v, want triage-fast", (*got)["model"])
+	}
+}
+
+// TestConfigureAppliesKnobs verifies the admin knobs take effect on the next
+// call, including a legitimate temperature of 0 (deterministic).
+func TestConfigureAppliesKnobs(t *testing.T) {
+	srv, got := captureLLM(t, `{"priority":"normal","type":"support","suggested_action":"a"}`)
+	c := New(srv.URL, "k", "triage-fast")
+	c.Configure(0, 512)
+	if _, err := c.Triage(context.Background(), "t", "d", "normal", "support"); err != nil {
+		t.Fatalf("triage: %v", err)
+	}
+	if v, ok := (*got)["temperature"].(float64); !ok || v != 0 {
+		t.Fatalf("temperature = %v, want 0", (*got)["temperature"])
+	}
+	if v, ok := (*got)["max_tokens"].(float64); !ok || int(v) != 512 {
+		t.Fatalf("max_tokens = %v, want 512", (*got)["max_tokens"])
+	}
+}
+
+// TestConfigureClampsOutOfRange verifies bad knobs fall back to the defaults
+// rather than being sent to the gateway.
+func TestConfigureClampsOutOfRange(t *testing.T) {
+	c := New("http://x", "k", "triage-fast")
+	c.Configure(9, -1)
+	temp, max := c.knobs()
+	if temp != DefaultTemperature || max != DefaultMaxTokens {
+		t.Fatalf("knobs = %v/%v, want defaults", temp, max)
+	}
+}
+
+// TestSetModelApplies verifies the admin model change rides the next call and
+// that an empty model is ignored (keeps the env-configured model).
+func TestSetModelApplies(t *testing.T) {
+	srv, got := captureLLM(t, `{"priority":"normal","type":"support","suggested_action":"a"}`)
+	c := New(srv.URL, "k", "triage-fast")
+	c.SetModel("triage-deep")
+	c.SetModel("") // ignored
+	if _, err := c.Triage(context.Background(), "t", "d", "normal", "support"); err != nil {
+		t.Fatalf("triage: %v", err)
+	}
+	if m, _ := (*got)["model"].(string); m != "triage-deep" {
+		t.Fatalf("model = %v, want triage-deep", (*got)["model"])
+	}
+}

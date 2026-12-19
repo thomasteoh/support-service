@@ -39,6 +39,14 @@ type TicketStore interface {
 	Ping(ctx context.Context) error
 }
 
+// ChannelOverrides supplies the runtime admin override for an intake channel
+// ("bridge"/"webhook"). A nil return means "no admin override — follow env".
+// The admin settings page writes these; the intake gate reads them per
+// request, so a toggle takes effect without a restart.
+type ChannelOverrides interface {
+	ChannelOverride(name string) *bool
+}
+
 // Server is the HTTP server for both surfaces.
 type Server struct {
 	addr     string
@@ -47,7 +55,8 @@ type Server struct {
 	onTicket func(context.Context, *store.Ticket) // hook for async AI triage
 	logger   *log.Logger
 	router   chi.Router
-	rl       *rateLimiter // intake rate limiter (RATE_LIMIT, per-window)
+	rl       *rateLimiter     // intake rate limiter (RATE_LIMIT, per-window)
+	ov       ChannelOverrides // optional admin channel overrides (nil = env only)
 }
 
 // rateLimiter is a simple fixed-window rate limiter for the public intake
@@ -98,7 +107,7 @@ func (r *rateLimiter) allow(key string) bool {
 // channel hardcoded). onTicket is the async hook invoked after a ticket is
 // created (nil-safe; AI triage runs there, never blocking). The rate limiter
 // is built from RATE_LIMIT/DEDUP_WINDOW (0 = disabled).
-func New(addr string, cfg *config.Config, st TicketStore, onTicket func(context.Context, *store.Ticket), logger *log.Logger) *Server {
+func New(addr string, cfg *config.Config, st TicketStore, onTicket func(context.Context, *store.Ticket), logger *log.Logger, ov ...ChannelOverrides) *Server {
 	s := &Server{
 		addr:     addr,
 		cfg:      cfg,
@@ -106,6 +115,9 @@ func New(addr string, cfg *config.Config, st TicketStore, onTicket func(context.
 		onTicket: onTicket,
 		logger:   logger,
 		rl:       newRateLimiter(cfg.RateLimit, cfg.DedupWindow),
+	}
+	if len(ov) > 0 {
+		s.ov = ov[0]
 	}
 	s.router = s.routes()
 	return s
@@ -121,18 +133,18 @@ func (s *Server) routes() chi.Router {
 	// open (the bridge's readiness probe needs it without a key).
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(s.bridgeKeyMW)
-		if s.channelEnabled("bridge") {
-			r.With(s.rateLimitMW).Post("/ticket/public/create", s.handleCreate)
-		}
+		// The create route is always registered and gated per request, so an
+		// admin toggle of the bridge channel takes effect without a restart.
+		// Disabled = 503 (never silently open).
+		r.With(s.channelGateMW("bridge", http.StatusServiceUnavailable), s.rateLimitMW).Post("/ticket/public/create", s.handleCreate)
 		r.Get("/ticket/{id}", s.handleGet)
 		r.Get("/tickets", s.handleList)
 		r.Post("/ticket/{id}/status", s.handleSetStatus)
 	})
 	// Generic webhook intake (Slack/Teams-style or any system POSTing a ticket).
-	// Separate channel + key; route only exists when the webhook channel is on.
-	if s.channelEnabled("webhook") {
-		r.With(s.webhookKeyMW, s.rateLimitMW).Post("/webhook/ticket", s.handleWebhook)
-	}
+	// Separate channel + key; gated per request so the admin toggle applies
+	// live. Disabled = 404 (route-absent semantics, fail closed).
+	r.With(s.channelGateMW("webhook", http.StatusNotFound), s.webhookKeyMW, s.rateLimitMW).Post("/webhook/ticket", s.handleWebhook)
 	// Health/readiness probe. Serve BOTH /healthz (container healthcheck) and
 	// /health (the path the event-triage bridge's Ready() GETs — contract
 	// preservation C-2/C-1). Same handler; both return 200 {"status":"ok"}.
@@ -145,6 +157,11 @@ func (s *Server) routes() chi.Router {
 // channel names map to config fields; this keeps the intake surface
 // config-driven (public-safe — no channel hardcoded in the router).
 func (s *Server) channelEnabled(name string) bool {
+	if s.ov != nil {
+		if v := s.ov.ChannelOverride(name); v != nil {
+			return *v
+		}
+	}
 	switch name {
 	case "bridge":
 		return s.cfg != nil && s.cfg.BridgeEnabled
@@ -152,6 +169,26 @@ func (s *Server) channelEnabled(name string) bool {
 		return s.cfg != nil && s.cfg.WebhookEnabled
 	}
 	return false
+}
+
+// channelGateMW fails closed when an intake channel is disabled: the route is
+// registered but answers with status (503 for the bridge, 404 for the webhook)
+// and never reaches the handler. This is what lets an admin toggle the channel
+// at runtime without re-registering routes.
+func (s *Server) channelGateMW(name string, status int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.channelEnabled(name) {
+				if status == http.StatusNotFound {
+					s.writeErr(w, status, "not found")
+					return
+				}
+				s.writeErr(w, status, name+" channel not configured")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // bridgeKeyMW gates the bridge create route with the shared secret. It fails
@@ -218,7 +255,7 @@ func (s *Server) rateLimitMW(next http.Handler) http.Handler {
 // {id, success:true} — the exact Peppermint contract the event-triage bridge
 // reads. Fail closed on missing/incorrect key (C-2).
 func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
-	if s.cfg == nil || !s.cfg.BridgeEnabled || s.cfg.CreateAPIKey == "" {
+	if s.cfg == nil || !s.channelEnabled("bridge") || s.cfg.CreateAPIKey == "" {
 		s.writeErr(w, http.StatusServiceUnavailable, "bridge channel not configured")
 		return
 	}
@@ -259,14 +296,14 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{"id": id, "success": true})
 }
 
-// handleWebhook accepts POST /api/v1/ticket/webhook — a generic third-party
+// handleWebhook accepts POST /webhook/ticket — a generic third-party
 // intake (Slack/Teams-style or any system POSTing a ticket). It is gated by
 // the webhook shared secret (X-API-Key, WEBHOOK_KEY) and accepts the same
 // ticket payload shape as the bridge create, returning {id, success:true}.
 // The channel is enabled by config (WEBHOOK_ENABLED); the route only exists
 // when on, so it never silently opens.
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
-	if s.cfg == nil || !s.cfg.WebhookEnabled || s.cfg.WebhookKey == "" {
+	if s.cfg == nil || !s.channelEnabled("webhook") || s.cfg.WebhookKey == "" {
 		s.writeErr(w, http.StatusServiceUnavailable, "webhook channel not configured")
 		return
 	}

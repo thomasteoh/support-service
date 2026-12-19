@@ -109,7 +109,13 @@ func run(apiOverride, uiOverride string) error {
 
 	// Runtime settings provider: the admin UI reads/writes persisted settings;
 	// the env config supplies the defaults when the settings row is absent.
-	settings := &runtimeSettings{cfg: cfg, st: st}
+	settings := &runtimeSettings{cfg: cfg, st: st, ai: ai}
+	// Seed the llmesh client with the effective settings at boot (a persisted
+	// row wins over the env defaults), so the first triage uses them.
+	if m := settings.Model(); m != "" {
+		ai.SetModel(m)
+	}
+	ai.Configure(settings.Temperature(), settings.MaxTokens())
 
 	logger := log.New(os.Stderr, "support-service: ", log.LstdFlags)
 
@@ -126,7 +132,11 @@ func run(apiOverride, uiOverride string) error {
 			"urn:zitadel:iam:org:project:" + cfg.MGMTProjectID + ":roles",
 		},
 		SessionSecret: cfg.SessionSecret,
-		AdminRole:     "support",
+		// StaffRole gates session issuance (helpdesk staff). AdminRole is the
+		// second tier for /admin. Both are env-driven (public-safe defaults:
+		// "support" / "admin").
+		StaffRole:     cfg.StaffRole,
+		AdminRole:     cfg.AdminRole,
 		// Authoritative role source: fetch user grants from the Zitadel
 		// management API (internal roles don't ride the ID token in this
 		// public-project setup). Falls back to the ID token claim. The Host +
@@ -168,7 +178,7 @@ func run(apiOverride, uiOverride string) error {
 	// is the async AI triage (advisory); the settings provider gates it. The
 	// channel toggles (bridge/webhook/email/slack/teams) are config-driven so
 	// the repo is public-safe — no channel is hardcoded.
-	apiSrv := api.New(apiAddr, cfg, st, onTicket, logger)
+	apiSrv := api.New(apiAddr, cfg, st, onTicket, logger, settings)
 
 	// Staff helpdesk UI (Caddy-fronted, Zitadel OIDC). The llmesh client is
 	// passed as the Actioner so staff can request AI drafts (P2); the settings
@@ -217,6 +227,7 @@ func run(apiOverride, uiOverride string) error {
 type runtimeSettings struct {
 	cfg *config.Config
 	st  *store.Store
+	ai  *llmesh.Client // pushed AI behaviour knobs on Persist
 
 	mu  sync.Mutex
 	cur *settingsSnapshot // nil until first load
@@ -228,7 +239,12 @@ const settingsTTL = 5 * time.Second
 type settingsSnapshot struct {
 	aiEnabled       bool
 	model           string
+	temperature     float64
+	maxTokens       int
 	ticketListLimit int
+	// Channel overrides from the persisted row; nil = follow env.
+	bridgeEnabled  *bool
+	webhookEnabled *bool
 }
 
 // snapshot returns the cached settings, loading from the store at most once per
@@ -242,8 +258,16 @@ func (r *runtimeSettings) snapshot() *settingsSnapshot {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if st, err := r.st.GetSettings(ctx); err == nil {
-		r.cur = &settingsSnapshot{aiEnabled: st.AIEnabled, model: st.Model, ticketListLimit: st.TicketListLimit}
+	if st, ok, err := r.st.GetSettings(ctx); err == nil && ok {
+		r.cur = &settingsSnapshot{
+			aiEnabled:       st.AIEnabled,
+			model:           st.Model,
+			temperature:     st.Temperature,
+			maxTokens:       st.MaxTokens,
+			ticketListLimit: st.TicketListLimit,
+			bridgeEnabled:   st.BridgeEnabled,
+			webhookEnabled:  st.WebhookEnabled,
+		}
 		r.at = time.Now()
 		return r.cur
 	}
@@ -279,15 +303,88 @@ func (r *runtimeSettings) ListLimit() int {
 	return r.cfg.TicketListLimit
 }
 
+// Temperature reports the AI sampling temperature: persisted value, else the
+// env default (AI_TEMPERATURE). A persisted 0 is legitimate (deterministic),
+// so the range check — not a truthiness check — decides validity.
+func (r *runtimeSettings) Temperature() float64 {
+	if s := r.snapshot(); s != nil && s.temperature >= 0 && s.temperature <= 2 {
+		return s.temperature
+	}
+	if r.cfg.AITemperature >= 0 && r.cfg.AITemperature <= 2 {
+		return r.cfg.AITemperature
+	}
+	return llmesh.DefaultTemperature
+}
+
+// MaxTokens reports the AI completion token cap: persisted value, else the
+// env default (AI_MAX_TOKENS).
+func (r *runtimeSettings) MaxTokens() int {
+	if s := r.snapshot(); s != nil && s.maxTokens > 0 {
+		return s.maxTokens
+	}
+	if r.cfg.AIMaxTokens > 0 {
+		return r.cfg.AIMaxTokens
+	}
+	return llmesh.DefaultMaxTokens
+}
+
+// Env exposes the read-only env-level operational state for the settings
+// page. It never includes a secret — only whether a channel key is set.
+func (r *runtimeSettings) Env() ui.EnvState {
+	return ui.EnvState{
+		BridgeEnv:     r.cfg.BridgeEnabled,
+		WebhookEnv:    r.cfg.WebhookEnabled,
+		BridgeKeySet:  r.cfg.CreateAPIKey != "",
+		WebhookKeySet: r.cfg.WebhookKey != "",
+		EmailViaBridge: true,
+		RateLimit:     r.cfg.RateLimit,
+		DedupWindow:   r.cfg.DedupWindow.String(),
+		OIDCIssuer:    r.cfg.OIDCIssuer,
+		StaffRole:     r.cfg.StaffRole,
+		AdminRole:     r.cfg.AdminRole,
+		BrandName:     r.cfg.BrandName,
+	}
+}
+
+// ChannelOverride returns the persisted admin override for an intake channel
+// ("bridge"/"webhook"), or nil when the channel follows the env default. It
+// reads the cached snapshot so the intake path pays no DB round-trip.
+func (r *runtimeSettings) ChannelOverride(name string) *bool {
+	s := r.snapshot()
+	if s == nil {
+		return nil
+	}
+	switch name {
+	case "bridge":
+		return s.bridgeEnabled
+	case "webhook":
+		return s.webhookEnabled
+	}
+	return nil
+}
+
 // Persist writes the runtime settings to the store (admin UI). It accepts
 // only operational values — the caller has already validated them. It
-// invalidates the cached snapshot so the next access re-reads.
+// invalidates the cached snapshot so the next access re-reads, and pushes the
+// AI behaviour knobs into the llmesh client.
 func (r *runtimeSettings) Persist(ctx context.Context, s store.Settings) error {
 	if err := r.st.UpdateSettings(ctx, s); err != nil {
 		return err
 	}
+	if r.ai != nil {
+		r.ai.SetModel(s.Model)
+		r.ai.Configure(s.Temperature, s.MaxTokens)
+	}
 	r.mu.Lock()
-	r.cur = &settingsSnapshot{aiEnabled: s.AIEnabled, model: s.Model, ticketListLimit: s.TicketListLimit}
+	r.cur = &settingsSnapshot{
+		aiEnabled:       s.AIEnabled,
+		model:           s.Model,
+		temperature:     s.Temperature,
+		maxTokens:       s.MaxTokens,
+		ticketListLimit: s.TicketListLimit,
+		bridgeEnabled:   s.BridgeEnabled,
+		webhookEnabled:  s.WebhookEnabled,
+	}
 	r.at = time.Now()
 	r.mu.Unlock()
 	return nil

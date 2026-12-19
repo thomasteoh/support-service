@@ -44,12 +44,12 @@
     </a>
     <nav class="nav" aria-label="Primary">
       <a class="nav-link{{if eq .Nav "tickets"}} is-active{{end}}" href="/tickets"{{if eq .Nav "tickets"}} aria-current="page"{{end}}>Tickets</a>
-      <a class="nav-link{{if eq .Nav "admin"}} is-active{{end}}" href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Settings</a>
+      {{if or .IsAdmin (eq .Nav "admin")}}<a class="nav-link{{if eq .Nav "admin"}} is-active{{end}}" href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Settings</a>{{end}}
     </nav>
     <div class="user">
       {{if .Session}}
       <span class="user-chip">
-        <span class="avatar" aria-hidden="true">{{if .Session.Name}}{{initials .Session.Name}}{{else}}{{initials .Session.Email}}{{end}}</span>
+        <span class="avatar" aria-hidden="true">{{template "avatar" (avatarInitials .Session.Name .Session.Email)}}</span>
         <span class="user-name">{{if .Session.Name}}{{.Session.Name}}{{else}}{{.Session.Email}}{{end}}</span>
       </span>
       <a class="signout" href="/logout">Sign out</a>
@@ -59,6 +59,11 @@
 </header>
 <main id="main" class="wrap">
 {{end}}
+
+{{/* avatar: initials when the identity yields them, else a generic
+     silhouette (no "?" placeholder). Inline SVG because the CSP is
+     'self'-only — no external avatar service. */}}
+{{define "avatar"}}{{if .}}{{.}}{{else}}<svg class="avatar-figure" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-6.5 7-6.5s7 2.9 7 6.5" stroke-linecap="round"/></svg>{{end}}{{end}}
 
 {{define "foot"}}
 </main>
