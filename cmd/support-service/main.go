@@ -226,7 +226,7 @@ func run(apiOverride, uiOverride string) error {
 // the next access re-reads; TTL bounds staleness if a write is missed.
 type runtimeSettings struct {
 	cfg *config.Config
-	st  *store.Store
+	st  settingsStore
 	ai  *llmesh.Client // pushed AI behaviour knobs on Persist
 
 	mu  sync.Mutex
@@ -235,6 +235,13 @@ type runtimeSettings struct {
 }
 
 const settingsTTL = 5 * time.Second
+
+// settingsStore is the subset of *store.Store the runtime provider needs. An
+// interface keeps the snapshot logic testable without a live Postgres.
+type settingsStore interface {
+	GetSettings(ctx context.Context) (store.Settings, bool, error)
+	UpdateSettings(ctx context.Context, st store.Settings) error
+}
 
 type settingsSnapshot struct {
 	aiEnabled       bool
@@ -248,8 +255,11 @@ type settingsSnapshot struct {
 }
 
 // snapshot returns the cached settings, loading from the store at most once per
-// TTL. On store error it returns nil (callers fall back to env defaults). The
-// cache is invalidated by Persist and by TTL expiry.
+// TTL. On store error it returns the last good snapshot (stale is better than a
+// query storm). When the row is ABSENT (ok == false) the cache is cleared and
+// nil returned, so every accessor falls back to the env default — otherwise a
+// deleted row would keep the last persisted overrides alive for the process
+// lifetime. The cache is invalidated by Persist and by TTL expiry.
 func (r *runtimeSettings) snapshot() *settingsSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -258,21 +268,27 @@ func (r *runtimeSettings) snapshot() *settingsSnapshot {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if st, ok, err := r.st.GetSettings(ctx); err == nil && ok {
-		r.cur = &settingsSnapshot{
-			aiEnabled:       st.AIEnabled,
-			model:           st.Model,
-			temperature:     st.Temperature,
-			maxTokens:       st.MaxTokens,
-			ticketListLimit: st.TicketListLimit,
-			bridgeEnabled:   st.BridgeEnabled,
-			webhookEnabled:  st.WebhookEnabled,
-		}
-		r.at = time.Now()
+	st, ok, err := r.st.GetSettings(ctx)
+	switch {
+	case err != nil:
+		// Store unreadable: keep any prior snapshot, do not cache a nil — the
+		// next call retries.
 		return r.cur
+	case !ok:
+		// Row deleted/never created: drop the cache so env defaults apply.
+		r.cur = nil
+		return nil
 	}
-	// Store unreadable: keep any prior snapshot (stale is better than a query
-	// storm), but do not cache a nil — next call retries.
+	r.cur = &settingsSnapshot{
+		aiEnabled:       st.AIEnabled,
+		model:           st.Model,
+		temperature:     st.Temperature,
+		maxTokens:       st.MaxTokens,
+		ticketListLimit: st.TicketListLimit,
+		bridgeEnabled:   st.BridgeEnabled,
+		webhookEnabled:  st.WebhookEnabled,
+	}
+	r.at = time.Now()
 	return r.cur
 }
 
